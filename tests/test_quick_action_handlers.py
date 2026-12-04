@@ -161,6 +161,22 @@ class TestCatQuickActions(unittest.TestCase):
         self.assertEqual(kind, "cat")
         self.assertEqual(argv, ["cat", "/proc/mounts"])
 
+    def test_mounts_override_is_read_at_collection_time(self):
+        with tempfile.TemporaryDirectory() as td:
+            source = Path(td) / "node-mounts"
+            action = MountsQuickAction(td, str(source))
+            for batch, data in [
+                ("before", b"rootfs / rootfs rw 0 0\n"),
+                ("after", b"server:/share /mnt/test nfs4 rw 0 0\n"),
+            ]:
+                source.write_bytes(data)
+                asyncio.run(action.execute(batch))
+                self.assertEqual(Path(action.get_output_path(batch)).read_bytes(), data)
+            source.unlink()
+            with self.assertLogs("base.QuickAction", level="WARNING"):
+                asyncio.run(action.execute("missing"))
+            self.assertFalse(Path(action.get_output_path("missing")).exists())
+
     # ---- happy path ---------------------------------------------------
 
     def test_cifsstats_collects(self):

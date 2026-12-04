@@ -16,7 +16,7 @@ descriptive error.
 
 ## Top-Level Structure
 
-The configuration has exactly four top-level keys:
+The configuration has four required top-level keys and an optional mount table path:
 
 ```yaml
 watch_interval_sec: 60
@@ -31,6 +31,7 @@ cleanup: ...
 | -------------------- | ------- | -------- | ------------------------------------------------- |
 | `watch_interval_sec` | Integer | Yes      | Batch/evaluation interval, in seconds.            |
 | `aod_output_dir`     | String  | Yes      | Root directory for diagnostic output.             |
+| `mounts_path`        | String  | No       | Mount table read by the `mounts` action (default: `/proc/mounts`). |
 | `anomalies`          | Mapping | Yes      | Anomaly definitions, keyed by protocol then type. |
 | `cleanup`            | Mapping | Yes      | Retention and disk-usage limits.                  |
 
@@ -65,6 +66,15 @@ aod_output_dir: /var/log/aod
 
 The directory must be writable by the service user and provisioned with
 sufficient free space.
+
+### `mounts_path`
+
+Omit this on a VM to read `/proc/mounts`. For AKS node diagnostics, mount the
+node's `/proc/1/mounts` read-only and use the path as seen **inside the pod**:
+
+```yaml
+mounts_path: /reference/node-mounts
+```
 
 ## Anomalies
 

@@ -1,5 +1,8 @@
 watch_interval_sec: 60
 aod_output_dir: /var/log/aod
+# VM: omit mounts_path to read /proc/mounts. On AKS, mount the node's /proc/1/mounts
+# read-only in the pod and set mounts_path to that pod path, as shown below.
+# mounts_path: /reference/node-mounts
 
 anomalies:
   smb:
