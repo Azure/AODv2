@@ -16,6 +16,20 @@ class TestConfigManager(unittest.TestCase):
         cm = ConfigManager(config_path)
         self.assertIsNotNone(cm.data)
 
+    def test_invalid_mounts_path(self):
+        for value in (None, 42, "   "):
+            with self.subTest(value=value):
+                settings = {
+                    "watch_interval_sec": 1,
+                    "aod_output_dir": "/tmp",
+                    "anomalies": {},
+                    "cleanup": {},
+                    "mounts_path": value,
+                }
+                with patch.object(ConfigManager, "_load_yaml", return_value=settings):
+                    with self.assertRaisesRegex(ValueError, "mounts_path"):
+                        ConfigManager("config.yaml")
+
     def test_cleanup_directory_inherits_output_dir_unless_overridden(self):
         output = "/custom/aod"
         for cleanup, expected in [

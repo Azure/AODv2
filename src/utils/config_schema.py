@@ -41,3 +41,4 @@ class Config:
     aod_output_dir: str
     anomalies: dict[AnomalyKey, AnomalyConfig]
     cleanup: dict
+    mounts_path: str

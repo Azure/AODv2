@@ -42,6 +42,9 @@ class LogCollector:
             self.controller.config, "aod_output_dir", "/var/log/aod"
         )
         self.aod_output_dir = os.path.join(root_output_dir, "batches")
+        self.mounts_path = getattr(
+            self.controller.config, "mounts_path", "/proc/mounts"
+        )
 
         # Metrics tracking
         if __debug__:
@@ -59,7 +62,9 @@ class LogCollector:
             "dmesg": lambda: DmesgQuickAction(
                 self.aod_output_dir, LOG_LOOKBACK_SEC
             ),
-            "mounts": lambda: MountsQuickAction(self.aod_output_dir),
+            "mounts": lambda: MountsQuickAction(
+                self.aod_output_dir, self.mounts_path
+            ),
             "smbinfo": lambda: SmbinfoQuickAction(self.aod_output_dir),
             "syslogs": lambda: SysLogsQuickAction(
                 self.aod_output_dir, num_lines=100

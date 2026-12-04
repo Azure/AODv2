@@ -53,11 +53,15 @@ class ConfigManager:
         """Build the top-level config object."""
         anomalies = self._parse_anomalies(config_data)
         config_data["cleanup"].setdefault("aod_output_dir", config_data["aod_output_dir"])
+        mounts_path = config_data.get("mounts_path", "/proc/mounts")
+        if not isinstance(mounts_path, str) or not mounts_path.strip():
+            raise ValueError("'mounts_path' must be a non-empty path string")
         return Config(
             watch_interval_sec=config_data["watch_interval_sec"],
             aod_output_dir=config_data["aod_output_dir"],
             anomalies=anomalies,
             cleanup=config_data["cleanup"],
+            mounts_path=mounts_path,
         )
 
     def _parse_actions(

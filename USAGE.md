@@ -234,6 +234,11 @@ cleanup: { ... } # retention policy
 | -------------------- | ------------------------------------------------------------------------- |
 | `watch_interval_sec` | How often event batches are analysed.                                     |
 | `aod_output_dir`     | Base output directory. `batches/` and `captures/` are created beneath it. |
+| `mounts_path`        | Path to the mount table used by the `mounts` action (default `/proc/mounts`). |
+
+On AKS, mount the node's `/proc/1/mounts` read-only and set `mounts_path` to its
+location **inside the pod** (`/reference/node-mounts` in the DaemonSet). If the
+file cannot be read, the action logs a warning rather than using the pod's table.
 
 The `journalctl` / `dmesg` lookback window is fixed at 5 minutes and is not
 configurable.

@@ -124,6 +124,14 @@ class TestLogCollector(unittest.TestCase):
         collector = LogCollector(controller)
         self.assertIsNotNone(collector)
 
+    def test_mounts_action_without_config_attribute(self):
+        key = AnomalyKey(Protocol.NFS, AnomalyType.ERROR)
+        anomaly = SimpleNamespace(quick_actions=["mounts"], captures={})
+        config = SimpleNamespace(anomalies={key: anomaly})
+        collector = LogCollector(_fake_controller(config))
+        (action,) = collector.handlers[key]
+        self.assertEqual(action.get_command(), (["cat", "/proc/mounts"], "cat"))
+
 
 class TestOneLongCapturePerProtocol(unittest.TestCase):
     """Pin the invariant: every protocol gets at most one LongCapture
@@ -251,14 +259,14 @@ class TestE2eMultipleEvents(unittest.TestCase):
         self.tmp = Path(self._td.name)
         self.batches = self.tmp / "batches"
         cfg = self.tmp / "config.yaml"
-        # mounts is the deterministic non-empty source (cat /proc/mounts);
-        # journalctl is included to exercise an asyncio.create_subprocess_exec
-        # path in addition to the cat path.
+        self.mounts = self.tmp / "node-mounts"
+        self.mounts.write_text("server:/share /mnt/test nfs4 rw 0 0\n")
         _write_config(
             cfg,
             f"""
             watch_interval_sec: 1
             aod_output_dir: {self.tmp}
+            mounts_path: {self.mounts}
 
             anomalies:
               nfs:
@@ -311,17 +319,16 @@ class TestE2eMultipleEvents(unittest.TestCase):
         )
 
         for b in bundles:
-            members = _bundle_members(b)
-            self.assertIn(
-                "mounts.log",
-                members,
-                f"{b.name} missing mounts.log; members={members}",
-            )
-            self.assertGreater(
-                members["mounts.log"],
-                0,
-                f"{b.name} mounts.log is empty",
-            )
+            with (
+                b.open("rb") as f,
+                zstd.ZstdDecompressor().stream_reader(f) as reader,
+                tarfile.open(fileobj=reader, mode="r|") as archive,
+            ):
+                mounts = [
+                    archive.extractfile(m).read() for m in archive
+                    if m.isfile() and Path(m.name).name == "mounts.log"
+                ]
+            self.assertEqual(mounts, [self.mounts.read_bytes()], b.name)
 
         # No staging dirs left behind after bundling.
         staging = [p for p in self.batches.iterdir() if p.is_dir()]
