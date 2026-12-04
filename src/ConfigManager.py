@@ -52,6 +52,7 @@ class ConfigManager:
     def _build_config(self, config_data: dict):
         """Build the top-level config object."""
         anomalies = self._parse_anomalies(config_data)
+        config_data["cleanup"].setdefault("aod_output_dir", config_data["aod_output_dir"])
         return Config(
             watch_interval_sec=config_data["watch_interval_sec"],
             aod_output_dir=config_data["aod_output_dir"],

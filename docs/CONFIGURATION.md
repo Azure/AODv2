@@ -292,7 +292,8 @@ anomalies of that protocol.
 ## Cleanup
 
 The `cleanup` section bounds retention and total disk usage of the output
-directory.
+directory. It inherits the top-level `aod_output_dir` unless
+`cleanup.aod_output_dir` explicitly selects a different directory.
 
 ```yaml
 cleanup:
