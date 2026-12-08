@@ -1,0 +1,30 @@
+# Dedicated test nodes only: trigger on a write, missing-name lookup, or NFS socket change.
+watch_interval_sec: 1
+aod_output_dir: /var/lib/aod
+mounts_path: /reference/node-mounts
+anomalies:
+  nfs:
+    latency:
+      tool: nfsslower
+      mode: trackonly
+      acceptable_count: 1
+      default_threshold_ms: 0
+      track_commands: [{command: NFSPROC4_CLNT_WRITE, threshold: 0}]
+      actions:
+        mounts:
+        journalctl:
+        dmesg:
+        syslogs:
+    error:
+      tool: nfsiosnoop
+      acceptable_count: 1
+      track_errors: [NFS4ERR_NOENT]
+      actions: {mounts: null, journalctl: null, dmesg: null, syslogs: null}
+    sockconn:
+      tool: ss
+      actions: {mounts: null}
+cleanup:
+  aod_output_dir: /var/lib/aod
+  cleanup_interval_sec: 60
+  max_log_age_days: 1
+  max_total_log_size_mb: 128

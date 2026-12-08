@@ -1,0 +1,12 @@
+**
+!src/*.py
+!src/base/*.py
+!src/handlers/*.py
+!src/utils/*.py
+src/utils/_deps.py
+!src/bin/nfsslower
+!src/bin/nfsiosnoop
+!src/bin/libringbuf_shim.so
+!tools/gen_deps.py
+!pyproject.toml
+!deploy_aks/entrypoint.sh
