@@ -90,41 +90,24 @@ resource retention 'Microsoft.Storage/storageAccounts/managementPolicies@2023-05
   }
 }
 
-// The built-in Storage Blob Data Contributor role can also read and delete.
-// Hosts only need to create blobs, so with this role one host cannot read or
-// delete another host's packages. Block uploads need blobs/write, which also
-// allows overwriting; versioning on the blob service keeps the original.
-resource uploaderRole 'Microsoft.Authorization/roleDefinitions@2022-04-01' = if (!empty(uploaderPrincipalIds)) {
-  name: guid(resourceGroup().id, storageAccountName, 'aodv2-uploader')
-  properties: {
-    roleName: 'AODv2 Diagnostic Uploader (${storageAccountName})'
-    description: 'Create blobs in the AODv2 diagnostics container. No read or delete.'
-    type: 'CustomRole'
-    assignableScopes: [
-      resourceGroup().id
-    ]
-    permissions: [
-      {
-        actions: []
-        notActions: []
-        dataActions: [
-          'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write'
-          'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action'
-        ]
-        notDataActions: []
-      }
-    ]
-  }
-}
+// Storage Blob Data Contributor on the container, narrowed by a condition to
+// creating and writing blobs. Hosts cannot read, list or delete, so one host
+// cannot see or erase another host's packages. A condition is used instead of
+// a custom role because tenants have a cap on custom roles. Block uploads need
+// blobs/write, which also allows overwriting; versioning keeps the original.
+var storageBlobDataContributor = 'ba92f5b4-2d11-453d-a403-e96b0029c9fe'
+var writeOnlyCondition = '((ActionMatches{\'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/write\'}) OR (ActionMatches{\'Microsoft.Storage/storageAccounts/blobServices/containers/blobs/add/action\'}))'
 
 resource uploaderAssignments 'Microsoft.Authorization/roleAssignments@2022-04-01' = [
   for principalId in uploaderPrincipalIds: {
     name: guid(container.id, principalId, 'aodv2-uploader')
     scope: container
     properties: {
-      roleDefinitionId: uploaderRole.id
+      roleDefinitionId: subscriptionResourceId('Microsoft.Authorization/roleDefinitions', storageBlobDataContributor)
       principalId: principalId
       principalType: 'ServicePrincipal'
+      condition: writeOnlyCondition
+      conditionVersion: '2.0'
     }
   }
 ]

@@ -64,10 +64,12 @@ az deployment group create -g <rg> -f infra/main.bicep \
 ```
 
 [infra/main.bicep](infra/main.bicep) creates a storage account with key access
-disabled, a private container, a rule that deletes packages after
-`retentionDays`, and a custom role that can write blobs but not read or delete
-them. Blob versioning is on, so if a package is ever overwritten the original
-is kept. To add VMs later, re-run it with all their principal IDs.
+disabled, a private container, and a rule that deletes packages after
+`retentionDays`. It grants each VM Storage Blob Data Contributor on the
+container, with a condition that only allows writing blobs, so a VM cannot read,
+list or delete any package. Blob versioning is on, so if a package is ever
+overwritten the original is kept. To add VMs later, re-run it with all their
+principal IDs.
 
 **2. Turn upload on** in `config/config.yaml` with the deployment outputs, then
 restart the daemon:
@@ -171,7 +173,7 @@ linux_diagnostics/
 ├── config/                       # Configuration files
 │   └── config.yaml               # Main configuration file (user-editable)
 ├── infra/                        # Azure resources for the optional upload
-│   └── main.bicep                # Storage account, container, retention, uploader role
+│   └── main.bicep                # Storage account, container, retention, uploader access
 ├── packages/                     # Package building scripts (DEB and RPM)
 ├── tests/                        # Test suite for the application
 │   ├── test_controller.py        # Unit tests for the Controller
