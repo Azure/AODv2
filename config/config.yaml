@@ -48,10 +48,21 @@ guardian:
 cleanup:
   cleanup_interval_sec: 60     # Interval in seconds to run cleanup
   max_log_age_days: 2          # Maximum age of logs in days
-  max_total_log_size_mb: 0.5   # Maximum total size of all logs in MB
+  max_total_log_size_mb: 200   # Maximum total size of all logs in MB
 
 audit:
   enabled: true
+
+# Upload each collected package to a blob container in your own Azure
+# subscription, using this VM's managed identity. See README.md to set up the
+# storage account and grant the identity access.
+upload:
+  enabled: false
+  account_url: null            # e.g. https://<account>.blob.core.windows.net
+  container: null              # e.g. aod-diagnostics
+  client_id: null              # user-assigned identity client ID; null = system-assigned
+  prefix: aodv2                # blobs are written to <prefix>/<hostname>/<package>
+  interval_sec: 10             # how often to look for packages to upload
 
 # ** Use either track_commands (trackonly) or exclude_commands (excludeonly).
 # Mode type will determine which one is used.

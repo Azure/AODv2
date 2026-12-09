@@ -33,6 +33,18 @@ class WatcherConfig:
 
 
 @dataclass(slots=True, frozen=True)
+class UploadConfig:
+    """Upload of collected packages to a customer-owned Azure blob container."""
+
+    enabled: bool = False
+    account_url: Optional[str] = None  # e.g. https://<account>.blob.core.windows.net
+    container: Optional[str] = None
+    client_id: Optional[str] = None  # user-assigned identity; None uses the system-assigned one
+    prefix: str = "aodv2"
+    interval_sec: int = 10
+
+
+@dataclass(slots=True, frozen=True)
 class Config:
     """Top level configuration for the AOD."""
 
@@ -42,3 +54,4 @@ class Config:
     guardian: GuardianConfig
     cleanup: dict  # could make a dataclass if desired
     audit: dict  # could make a dataclass if desired
+    upload: UploadConfig = field(default_factory=UploadConfig)

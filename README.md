@@ -45,6 +45,55 @@ sudo python3 -O src/Controller.py
 Ctrl+C
 ```
 
+## ☁️ Upload to Azure Storage (optional)
+
+AODv2 can upload each diagnostic package to a blob container in your own Azure
+subscription. Hosts sign in with their managed identity, so no keys or secrets
+are stored on them. Upload is off by default.
+
+**1. Create the storage and grant your VMs write access.** Granting the role
+needs Owner or User Access Administrator on the resource group.
+
+```bash
+# Turns on the VM's system-assigned identity if needed and prints its principal ID
+PRINCIPAL_ID=$(az vm identity assign -g <vm-rg> -n <vm-name> --query systemAssignedIdentity -o tsv)
+
+az deployment group create -g <rg> -f infra/main.bicep \
+  -p uploaderPrincipalIds="[\"$PRINCIPAL_ID\"]" retentionDays=30 \
+  --query properties.outputs
+```
+
+[infra/main.bicep](infra/main.bicep) creates a storage account with key access
+disabled, a private container, a rule that deletes packages after
+`retentionDays`, and a custom role that can write blobs but not read or delete
+them. Blob versioning is on, so if a package is ever overwritten the original
+is kept. To add VMs later, re-run it with all their principal IDs.
+
+**2. Turn upload on** in `config/config.yaml` with the deployment outputs, then
+restart the daemon:
+
+```yaml
+upload:
+  enabled: true
+  account_url: https://<account>.blob.core.windows.net/
+  container: aod-diagnostics
+  client_id: null      # set when using a user-assigned identity
+```
+
+Packages are uploaded to `aodv2/<hostname>/<package>` within `interval_sec`,
+including packages already on disk when upload is turned on. Each uploaded
+package gets an `.uploaded` marker next to it, and uploaded packages are the
+first deleted when local space runs low. Failures, such as a role assignment
+that is still propagating, are logged once and retried on the next interval.
+Collection never waits on upload.
+
+To read the packages, use an account that has Storage Blob Data Reader:
+
+```bash
+az storage blob download-batch --auth-mode login --account-name <account> \
+  -s aod-diagnostics -d ./aod-packages
+```
+
 ## 📚 Documentation
 
 For comprehensive documentation, see the [docs/](docs/) directory:
@@ -65,6 +114,7 @@ AODv2 implements a multi-threaded architecture with five core components operati
 - **AnomalyWatcher**: Analyzes event batches using pluggable handlers, detects anomalies based on configurable thresholds, and triggers diagnostic collection
 - **LogCollector**: Executes diagnostic collection actions using async semaphore-bounded tasks, compresses logs with zstd, and organizes output by timestamp
 - **SpaceWatcher**: Monitors disk usage autonomously, performs size-based and age-based cleanup to prevent disk space exhaustion
+- **Uploader** (optional): Uploads completed packages to a customer-owned Azure blob container using the VM's managed identity
 
 ### Communication Flow
 
@@ -103,6 +153,7 @@ linux_diagnostics/
 │   ├── EventDispatcher.py        # Event routing from eBPF to Python
 │   ├── LogCollector.py           # Diagnostic data collection and compression
 │   ├── SpaceWatcher.py           # Disk usage monitoring and cleanup
+│   ├── Uploader.py               # Optional upload of packages to Azure Storage
 │   ├── ConfigManager.py          # Configuration loading and validation
 │   ├── shared_data.py            # Shared constants (e.g., SMB commands, error codes)
 │   ├── base/                     # Abstract base classes for core components
@@ -119,6 +170,8 @@ linux_diagnostics/
 │       └── smbsloweraod          # eBPF tool for monitoring SMB latency
 ├── config/                       # Configuration files
 │   └── config.yaml               # Main configuration file (user-editable)
+├── infra/                        # Azure resources for the optional upload
+│   └── main.bicep                # Storage account, container, retention, uploader role
 ├── packages/                     # Package building scripts (DEB and RPM)
 ├── tests/                        # Test suite for the application
 │   ├── test_controller.py        # Unit tests for the Controller

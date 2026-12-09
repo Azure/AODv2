@@ -8,3 +8,7 @@ zstandard>=0.19.0
 
 # Configuration parsing
 PyYAML>=6.0
+
+# Upload to Azure Storage (only imported when upload.enabled is true)
+azure-identity>=1.15.0
+azure-storage-blob>=12.19.0

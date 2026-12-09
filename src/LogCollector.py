@@ -83,13 +83,17 @@ class LogCollector:
         )
         output_path = self.handlers[anomaly_type][0].get_output_dir(batch_id)
         
-        # Compress the logs using tar + zstd (faster than gzip)
+        # Compress the logs using tar + zstd (faster than gzip). Written under a
+        # temporary name and renamed once complete, so the Uploader and
+        # SpaceWatcher never see a partial package.
         tar_path = f"{output_path}.tar.zst"
-        with open(tar_path, 'wb') as f:
+        part_path = f"{tar_path}.part"
+        with open(part_path, 'wb') as f:
             cctx = zstd.ZstdCompressor(level=3)  # Level 3 for good speed/compression balance
             with cctx.stream_writer(f) as writer:
                 with tarfile.open(fileobj=writer, mode='w|') as tar:
                     tar.add(output_path, arcname=os.path.basename(output_path))
+        os.replace(part_path, tar_path)
         
         shutil.rmtree(output_path)
 
