@@ -9,5 +9,4 @@ if [ "$$" -ne 1 ] || [ "$(findmnt -nr -M /sys/fs/bpf -o PROPAGATION)" != private
     exit 1
 fi
 mount -t bpf -o nosuid,nodev,noexec bpf /sys/fs/bpf
-mkdir -p /var/lib/aod/batches
 exec python3 /opt/aodv2/src/aod_entry.py

@@ -1,27 +1,60 @@
-# Design: node-local NFS diagnostics on AKS
+# Design: node-local AOD diagnostics on AKS
 
-## Decision and scope
+## High-level design
 
-Run one AOD collector on each eligible Linux/amd64 node using a
-[DaemonSet](daemonset.yaml). The goal is to diagnose NFSv4.1 operations from
-workloads on that node, without changing application pods, mounting their
-shares in the collector, or installing AOD as a node service. SMB monitoring,
-arbitrary remote command execution and storage-account upload are out of scope.
+**Problem:** When a storage request is slow or fails, we need diagnostics
+from the node that handled it, without modifying the application or
+requiring it to reproduce the problem on demand. The current implementation
+and validation cover NFSv4.1; SMB is a possible future AKS profile.
 
-The node and its pods share a kernel. NFS tracepoints therefore let the
-containerized loaders observe a separate workload's NFS operations. Privilege
-permits attachment, but does **not** give the collector the node's mount table
-or TCP view. Use explicit mounts and the host network for those inputs.
-Entering the host mount or PID namespace via `nsenter`, or installing and
-supervising AOD with node systemd, adds host coupling without supplying any
-additional input needed by the tested handlers.
+**Decision:** Run AOD in a privileged collector pod, not as a service installed
+on the node. A [DaemonSet](deployment/daemonset.yaml) places one collector on each eligible
+Linux/amd64 node, including new nodes as the pool grows. One cluster-wide pod
+would miss requests handled by other nodes' kernels. One collector per
+application is unnecessary: pods on the same node share its kernel.
 
-## What happens on one node
+```text
+On each selected AKS node
 
-1. A workload uses its NFS mount. `nfsslower` and `nfsiosnoop` attach to the
-   node kernel; the [dispatcher](../src/EventDispatcher.py) reads their ring
-   buffer. Separately, the socket handler samples established TCP endpoints
-   with remote port 2049; it does not need an NFS request to detect a change.
+Workload pod ---> Node kernel: NFS client <------> NFS storage server
+                            |
+                      eBPF observations (not file contents)
+                            v
+                  Ring buffer in kernel RAM
+                            |
+                            v
+                  AOD collector pod: apply rules
+                            | on an anomaly
+                            v
+                  Bundles on node disk
+```
+
+The collector loads the probes; the probes run in the **node kernel**. NFS
+file data does not pass through AOD, and the collector does not need the
+workload's share mounted. Each node has **8 MiB of ring-buffer capacity**:
+**24 MiB across three monitored nodes**, not the total memory used by AOD.
+
+### Decisions for review
+
+- **Node access:** Use the host network and selected host mounts. Privilege
+  permits probe attachment but does not give the pod the node's mount table
+  or network view. The tested handlers did not require host PID/IPC, entry
+  into the host mount namespace, or a host installation. The trade-off is
+  that a trusted, privileged collector can observe other workloads on its node.
+- **Node-local storage:** Keep bundles on the detecting node. This needs no
+  cloud credentials but risks losing evidence on node removal. Remote command
+  execution and storage-account upload are out of scope.
+
+## Implementation details
+
+### From detection to a bundle
+
+1. At startup, the collector attaches `nfsslower` (request duration) and
+   `nfsiosnoop` (errors) to the node kernel. When a matching NFS operation
+   occurs, the probe emits an event. The [dispatcher](../src/EventDispatcher.py)
+   drains the shared ring buffer into a Python queue inside the collector.
+   The socket handler takes a separate path: it polls established TCP
+   connections to remote port 2049 for changes.
 2. The [watcher](../src/AnomalyWatcher.py) evaluates the configured triggers.
    On detection the [collector](../src/LogCollector.py) runs that trigger's
    quick actions. If enabled, it also requests a snapshot from the node's one
@@ -32,12 +65,21 @@ additional input needed by the tested handlers.
    workstation. There is no central collector or automatic upload. Daemon
    status in `kubectl logs` is separate from these diagnostic archives.
 
-## Host access and isolation
+### Ring-buffer memory
+
+Each monitored node has one ring buffer in kernel memory, shared by
+`nfsslower` and `nfsiosnoop`. Its [event capacity](../src/utils/shared_data.py)
+is 2,048 x 4,096 bytes = **8 MiB per node**. The three-node lab therefore has
+**24 MiB of ring-buffer capacity** across three independent buffers, not one
+cluster-wide queue. This is not AOD's total memory usage: kernel bookkeeping,
+other BPF maps, and the collector's own buffers and queues use additional RAM.
+
+### Host access and isolation
 
 | Input or output | How it reaches AOD | Why |
 |---|---|---|
 | Kernel BTF and NFS tracepoints | `/sys/kernel/btf` read-only, node tracefs at `/sys/kernel/tracing` | `nfsslower` and `nfsiosnoop` need kernel support and active NFS hooks; AOD doesn't load filesystem modules or create a share. |
-| BPF map pins | Private emptyDir at `/sys/fs/bpf`, propagation `None`; [entrypoint](entrypoint.sh) mounts **filesystem type `bpf`** over it | Both loaders and the [dispatcher](../src/EventDispatcher.py) share `/sys/fs/bpf/aodrb` in this pod. A plain directory cannot hold BPF pins. No host bpffs bind is needed. |
+| BPF map pins | Private emptyDir at `/sys/fs/bpf`, propagation `None`; [entrypoint](image/entrypoint.sh) mounts **filesystem type `bpf`** over it | Both loaders and the [dispatcher](../src/EventDispatcher.py) share `/sys/fs/bpf/aodrb` in this pod. A plain directory cannot hold BPF pins. No host bpffs bind is needed. |
 | TCP table and packets | `hostNetwork: true`, host-network DNS policy | [Socket detection](../src/handlers/SockconnAnomalyHandler.py) and [packet recording](../src/handlers/TcpdumpCapture.py) need the node network, not the collector's private sockets. This is not a view of every isolated pod network interface. |
 | Node mount table | Host `/proc/1/mounts` mounted read-only at `/reference/node-mounts`; `mounts_path` in the AOD config selects this pod path | [Mount collection](../src/handlers/MountsQuickAction.py) reads a live node view **when an event fires**, including later kubelet mounts. Builds that hard-code `/proc/mounts` capture the pod's table instead. |
 | Node kernel journal, journal and syslog | `/var/log`, `/run/log`, `/etc/machine-id` read-only | Quick actions read node logs into diagnostic bundles. The kernel-log action uses `journalctl -k`; syslog file availability depends on the node image. |
@@ -52,12 +94,13 @@ pod is nevertheless a node trust boundary, **not** a tenant sandbox.
 Restrict who can change the DaemonSet or ConfigMap, exec into a collector,
 or retrieve archives: node-wide logs and captures may include other workloads.
 
-## Deployment and failure boundaries
+### Deployment and failure boundaries
 
-- **Image vs. config:** The [image](Dockerfile) contains the Python runtime,
-  loaders and native dependencies. The [base](kustomization.yaml) pins an
-  image digest; the kubelet needs pull access to the approved registry.
-  Thresholds, actions and retention live in the [config](config.yaml).
+- **Image vs. config:** The [image](image/Dockerfile) contains the Python runtime,
+  loaders and native dependencies. The [base](deployment/kustomization.yaml) selects
+  `aodv2:latest`. Each collector resolves the tag at startup; publishing a new
+  build does not restart existing pods. The kubelet needs registry pull access.
+  Thresholds, actions and retention live in the [config](deployment/config.yaml).
   Kustomize changes the ConfigMap name when its contents change, rolling the
   collectors without rebuilding the image. Never run two AOD collectors on
   the same node.
@@ -83,10 +126,14 @@ Results from the three-node NFSv4.1 lab are scoped to the tested node image:
 | SpaceWatcher | On node A, the image's worker pruned the expired and oldest test files in an isolated directory; live retention settings were unchanged. |
 | Collector syslog delivery | The standalone probe passed on node A. All three collectors were Ready with the socket mount; a matching node-journal record, not readiness, is the delivery check on each node. |
 
-The separate [pod-replacement acceptance check](../tests/aks/README.md)
-remains open: retrieve the same archives after replacing a collector on its
-node, then verify the replacement collects a fresh event. Before broader
-rollout, confirm the approved image and privileges, kernel/logging support
-and resource budgets on the target pools. If off-node upload is required,
-design its identity, destination and data-handling policy separately. See the
-[operations guide](README.md) for install, export and removal.
+**Before broader rollout:**
+
+- Complete the [pod-replacement check](../tests/aks/README.md): retrieve the
+  same archives after replacing a collector on its node, then collect a fresh
+  event. Confirm syslog delivery on the remaining nodes, not just pod readiness.
+- Measure application latency, collector resource use and node disk usage
+  under representative load. The lab established functional coverage, not a
+  latency overhead or production memory limit.
+- Confirm registry approval, privileges, and kernel/logging support for the
+  intended node pools. See the [operations guide](README.md) for installation,
+  export and removal.

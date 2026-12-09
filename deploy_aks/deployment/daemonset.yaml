@@ -25,6 +25,7 @@ spec:
       containers:
         - name: collector
           image: aodv2
+          imagePullPolicy: Always
           securityContext:
             privileged: true
             runAsUser: 0

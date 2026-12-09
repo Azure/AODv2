@@ -9,4 +9,4 @@ configMapGenerator:
 images:
   - name: aodv2
     newName: registry.example.invalid/aodv2
-    digest: sha256:fe7793e90344453afa20191aac0e348593715876d86cc1f8b82467ce71e129a0
+    newTag: latest
