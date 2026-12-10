@@ -42,6 +42,7 @@ class UploadConfig:
     client_id: Optional[str] = None  # user-assigned identity; None uses the system-assigned one
     prefix: str = "aodv2"
     interval_sec: int = 10
+    max_package_size_mb: int = 64  # larger packages stay on local disk
 
 
 @dataclass(slots=True, frozen=True)

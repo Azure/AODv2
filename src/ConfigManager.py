@@ -109,6 +109,9 @@ class ConfigManager:
 
         if not isinstance(upload.interval_sec, (int, float)) or upload.interval_sec <= 0:
             raise ValueError("upload.interval_sec must be a positive number")
+        # 5000 MiB is the most Azure accepts in a single Put Blob request.
+        if not isinstance(upload.max_package_size_mb, int) or not 0 < upload.max_package_size_mb <= 5000:
+            raise ValueError("upload.max_package_size_mb must be between 1 and 5000")
         if upload.enabled:
             if not upload.account_url or not upload.container:
                 raise ValueError("upload.enabled requires upload.account_url and upload.container")

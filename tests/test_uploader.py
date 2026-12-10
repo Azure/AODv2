@@ -1,39 +1,87 @@
+import json
 import os
 import shutil
 import tempfile
 import threading
+import time
 import unittest
+import urllib.parse
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
+from unittest import mock
 
 import yaml
-from azure.core.exceptions import ClientAuthenticationError, ResourceExistsError
 
 from src.ConfigManager import ConfigManager
 from src.SpaceWatcher import SpaceWatcher
 from src.Uploader import Uploader, uploaded_marker
 from src.utils.config_schema import UploadConfig
+from utils.azure_blob import AzureError
 
 CONFIG_PATH = os.path.join(os.path.dirname(__file__), "../config/config.yaml")
 
 
-class FakeContainer:
-    def __init__(self, fail_with=None):
+class FakeAzure(ThreadingHTTPServer):
+    """Local stand-in for the managed identity endpoint and Blob Storage."""
+
+    def __init__(self):
+        super().__init__(("127.0.0.1", 0), FakeAzureHandler)
+        self.url = f"http://127.0.0.1:{self.server_port}"
         self.blobs = {}
-        self.fail_with = fail_with
-
-    def upload_blob(self, name, data, overwrite):
-        assert overwrite is False
-        if self.fail_with:
-            raise self.fail_with
-        if name in self.blobs:
-            raise ResourceExistsError("BlobAlreadyExists")
-        self.blobs[name] = data.read()
+        self.requests = []
+        self.fail = None  # (status, x-ms-error-code) returned for every upload
+        self.stall_token = False  # send token headers, then stall the body
+        self.arc_key = None  # when set, token requests must send "Basic <arc_key>"
+        self.arc_key_file = None
+        threading.Thread(target=self.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True).start()
 
 
-def make_controller(output_dir, enabled=True, max_mb=200):
-    upload = UploadConfig(enabled=enabled, account_url="https://a.blob.core.windows.net",
-                          container="c", prefix="aodv2")
+class FakeAzureHandler(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def do_GET(self):
+        server = self.server
+        server.requests.append(("GET", self.path, self.headers))
+        if server.stall_token:
+            self.send_response(200)
+            self.send_header("Content-Length", "100")
+            self.end_headers()
+            self.wfile.flush()
+            time.sleep(1)
+            return
+        if server.arc_key and self.headers.get("Authorization") != f"Basic {server.arc_key}":
+            self._reply(401, headers={"WWW-Authenticate": f"Basic realm={server.arc_key_file}"})
+            return
+        token = {"access_token": "tok", "expires_on": str(int(time.time()) + 3600)}
+        self._reply(200, json.dumps(token).encode())
+
+    def do_PUT(self):
+        server = self.server
+        body = self.rfile.read(int(self.headers["Content-Length"]))
+        name = urllib.parse.unquote(self.path.split("/", 2)[2])  # /<container>/<blob>
+        server.requests.append(("PUT", name, self.headers))
+        if server.fail:
+            self._reply(server.fail[0], headers={"x-ms-error-code": server.fail[1]})
+        elif name in server.blobs and self.headers.get("If-None-Match") == "*":
+            self._reply(409, headers={"x-ms-error-code": "BlobAlreadyExists"})
+        else:
+            server.blobs[name] = body
+            self._reply(201)
+
+    def _reply(self, status, body=b"", headers=None):
+        self.send_response(status)
+        for key, value in (headers or {}).items():
+            self.send_header(key, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+
+def make_controller(output_dir, max_mb=200, **upload):
+    upload = UploadConfig(**{"enabled": True, "account_url": "https://a.blob.core.windows.net",
+                             "container": "c", "prefix": "aodv2", **upload})
     config = SimpleNamespace(aod_output_dir=output_dir, upload=upload,
                              cleanup={"max_total_log_size_mb": max_mb})
     return SimpleNamespace(config=config, stop_event=threading.Event())
@@ -42,49 +90,131 @@ def make_controller(output_dir, enabled=True, max_mb=200):
 class UploaderTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp)
         self.batches = Path(self.tmp) / "batches"
         self.batches.mkdir()
-        self.uploader = Uploader(make_controller(self.tmp))
-        self.container = FakeContainer()
-        self.uploader._container = self.container
+        self.azure = FakeAzure()
+        self.addCleanup(self.azure.server_close)
+        self.addCleanup(self.azure.shutdown)
+        env = mock.patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
+        for var in ("IDENTITY_ENDPOINT", "IMDS_ENDPOINT", "http_proxy", "HTTP_PROXY"):
+            os.environ.pop(var, None)
+        imds = mock.patch("utils.azure_blob.IMDS_TOKEN_URL", f"{self.azure.url}/token")
+        imds.start()
+        self.addCleanup(imds.stop)
 
-    def tearDown(self):
-        shutil.rmtree(self.tmp)
+    def uploader(self, **upload):
+        uploader = Uploader(make_controller(self.tmp, account_url=self.azure.url, **upload))
+        uploader.host = "vm1"
+        return uploader
 
     def package(self, name, data=b"x"):
         path = self.batches / name
         path.write_bytes(data)
         return path
 
-    def test_uploads_sealed_packages_once(self):
-        first = self.package("aod_quick_1.tar.zst", b"one")
-        self.package("aod_quick_2.tar.zst.part")
-        (self.batches / "aod_quick_3").mkdir()
+    def requests(self, method):
+        return [r for r in self.azure.requests if r[0] == method]
 
-        self.assertEqual(self.uploader.upload_pending(), 1)
-        self.assertEqual(self.container.blobs,
-                         {f"{self.uploader.blob_prefix}/aod_quick_1.tar.zst": b"one"})
-        self.assertTrue(uploaded_marker(first).exists())
-        self.assertEqual(self.uploader.upload_pending(), 0)
+    def test_uploads_each_sealed_package_once_to_the_planned_path(self):
+        new = self.package("aod_quick_latency_1796849752122015744.tar.zst", b"one")
+        legacy = self.package("aod_quick_1796800000000000001.tar.zst", b"two")
+        self.package("aod_quick_latency_3.tar.zst.part")
+        (self.batches / "aod_quick_latency_4").mkdir()
+        uploader = self.uploader(client_id="cid")
+
+        self.assertEqual(uploader.upload_pending(), 2)
+        self.assertEqual(self.azure.blobs, {
+            "aodv2/v1/vm1/2026-12-09/205552Z-latency-1796849752122015744.tar.zst": b"one",
+            "aodv2/v1/vm1/2026-12-09/070640Z-unknown-1796800000000000001.tar.zst": b"two",
+        })
+        self.assertTrue(uploaded_marker(new).exists() and uploaded_marker(legacy).exists())
+        self.assertEqual(uploader.upload_pending(), 0)
+
+        (token_request,) = self.requests("GET")
+        query = urllib.parse.parse_qs(urllib.parse.urlsplit(token_request[1]).query)
+        self.assertEqual(query["client_id"], ["cid"])
+        self.assertEqual(token_request[2]["Metadata"], "true")
+        put_headers = self.requests("PUT")[0][2]
+        self.assertEqual(put_headers["Authorization"], "Bearer tok")
+        self.assertEqual(put_headers["If-None-Match"], "*")
+        self.assertEqual(put_headers["x-ms-blob-type"], "BlockBlob")
 
     def test_existing_blob_counts_as_uploaded(self):
-        package = self.package("aod_quick_1.tar.zst")
-        self.container.blobs[f"{self.uploader.blob_prefix}/{package.name}"] = b"x"
+        package = self.package("aod_quick_latency_1796849752122015744.tar.zst")
+        self.azure.blobs["aodv2/v1/vm1/2026-12-09/205552Z-latency-1796849752122015744.tar.zst"] = b"x"
 
-        self.uploader.upload_pending()
+        self.assertEqual(self.uploader().upload_pending(), 0)
         self.assertTrue(uploaded_marker(package).exists())
 
-    def test_failure_leaves_packages_for_next_pass(self):
-        package = self.package("aod_quick_1.tar.zst")
-        self.container.fail_with = ClientAuthenticationError("no identity")
+    def test_azure_error_stops_the_pass_and_is_retried(self):
+        package = self.package("aod_quick_latency_1.tar.zst")
+        uploader = self.uploader()
+        self.azure.fail = (403, "AuthorizationPermissionMismatch")
 
-        with self.assertRaises(ClientAuthenticationError):
-            self.uploader.upload_pending()
+        with self.assertRaises(AzureError) as raised:
+            uploader.upload_pending()
+        self.assertEqual((raised.exception.status, raised.exception.code), (403, "AuthorizationPermissionMismatch"))
         self.assertFalse(uploaded_marker(package).exists())
 
-        self.container.fail_with = None
-        self.assertEqual(self.uploader.upload_pending(), 1)
+        self.azure.fail = None
+        self.assertEqual(uploader.upload_pending(), 1)
         self.assertTrue(uploaded_marker(package).exists())
+
+    def test_oversized_or_unreadable_package_does_not_block_others(self):
+        big = self.package("aod_quick_latency_1.tar.zst", b"x" * (1024 * 1024 + 1))
+        (self.batches / "aod_quick_latency_2.tar.zst").mkdir()  # cannot be read as a file
+        good = self.package("aod_quick_latency_3.tar.zst")
+        uploader = self.uploader(max_package_size_mb=1)
+
+        self.assertEqual(uploader.upload_pending(), 1)
+        self.assertEqual(len(self.requests("PUT")), 1)
+        self.assertTrue(uploaded_marker(good).exists())
+        self.assertTrue(big.exists())
+        self.assertFalse(uploaded_marker(big).exists())
+
+        self.assertEqual(uploader.upload_pending(), 0)
+        self.assertEqual(len(self.requests("PUT")), 1)
+
+    def test_slow_identity_endpoint_stops_the_pass_without_skipping_packages(self):
+        packages = [self.package(f"aod_quick_latency_{i}.tar.zst") for i in (1, 2)]
+        uploader = self.uploader()
+        self.azure.stall_token = True
+
+        with mock.patch("utils.azure_blob.TOKEN_TIMEOUT_SEC", 0.2), self.assertRaises(AzureError):
+            uploader.upload_pending()
+
+        self.azure.stall_token = False
+        self.assertEqual(uploader.upload_pending(), 2)
+        self.assertTrue(all(uploaded_marker(p).exists() for p in packages))
+
+    def arc(self, key_dir):
+        key_file = Path(self.tmp) / "tokens" / "machine.key"
+        key_file.parent.mkdir()
+        key_file.write_text("secret")
+        self.azure.arc_key, self.azure.arc_key_file = "secret", str(key_file)
+        os.environ["IDENTITY_ENDPOINT"] = f"{self.azure.url}/arc/token"
+        os.environ["IMDS_ENDPOINT"] = self.azure.url
+        return mock.patch("utils.azure_blob.ARC_KEY_DIR", key_dir)
+
+    def test_arc_answers_the_key_file_challenge(self):
+        self.package("aod_quick_latency_1.tar.zst")
+        with self.arc(str(Path(self.tmp) / "tokens")):
+            self.assertEqual(self.uploader().upload_pending(), 1)
+
+        first, second = self.requests("GET")
+        self.assertTrue(first[1].startswith("/arc/token?api-version=2020-06-01"))
+        self.assertIsNone(first[2].get("Authorization"))
+        self.assertEqual(second[2]["Authorization"], "Basic secret")
+
+    def test_arc_rejects_a_key_file_outside_the_agent_directory(self):
+        self.package("aod_quick_latency_1.tar.zst")
+        with self.arc("/var/opt/azcmagent/tokens"), self.assertRaises(AzureError):
+            self.uploader().upload_pending()
+        self.assertEqual(len(self.requests("GET")), 1)
+        self.assertEqual(self.requests("PUT"), [])
 
 
 class SpaceWatcherUploadTest(unittest.TestCase):
@@ -157,6 +287,11 @@ class UploadConfigTest(unittest.TestCase):
     def test_rejects_unknown_keys(self):
         with self.assertRaises(ValueError):
             self.load({"enabled": False, "acount_url": "typo"})
+
+    def test_rejects_package_size_beyond_a_single_request(self):
+        for size in (0, 5001):
+            with self.assertRaises(ValueError):
+                self.load({"enabled": False, "max_package_size_mb": size})
 
 
 if __name__ == "__main__":

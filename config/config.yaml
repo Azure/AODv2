@@ -61,8 +61,9 @@ upload:
   account_url: null            # e.g. https://<account>.blob.core.windows.net
   container: null              # e.g. aod-diagnostics
   client_id: null              # user-assigned identity client ID; null = system-assigned
-  prefix: aodv2                # blobs are written to <prefix>/<hostname>/<package>
+  prefix: aodv2                # blobs go to <prefix>/v1/<hostname>/<date>/<time>Z-<anomaly>-<id>.tar.zst
   interval_sec: 10             # how often to look for packages to upload
+  max_package_size_mb: 64      # larger packages are not uploaded and stay on local disk
 
 # ** Use either track_commands (trackonly) or exclude_commands (excludeonly).
 # Mode type will determine which one is used.

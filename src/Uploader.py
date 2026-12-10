@@ -1,28 +1,48 @@
 """Uploads collected diagnostic packages to a customer-owned Azure blob container.
 
 Every `interval_sec` the batches directory is scanned for sealed packages
-(`aod_*.tar.zst`). Each one without an `.uploaded` marker is uploaded to
-`<prefix>/<hostname>/<package name>` with the VM's managed identity, and the
-marker is written once the upload succeeds.
+(`aod_quick_<anomaly>_<nanoseconds>.tar.zst`). Each one without an `.uploaded`
+marker is uploaded with the machine's managed identity to
 
-Package names carry a nanosecond timestamp, so blob names do not collide.
-Uploading with overwrite=False makes a retry after a crash harmless: if the
-blob already exists, an earlier attempt landed before its marker was written.
+    <prefix>/v1/<hostname>/<YYYY-MM-DD>/<HHMMSS>Z-<anomaly>-<nanoseconds>.tar.zst
+
+and the marker is written once the upload succeeds. The nanosecond timestamp
+keeps names unique. Uploads never overwrite, so a retry after a crash is
+harmless: if the blob already exists, an earlier attempt landed before its
+marker was written.
 """
 
 import logging
+import re
 import socket
+from datetime import datetime, timezone
 from pathlib import Path
+
+from utils.azure_blob import AzureError, BlobExists, ManagedIdentityToken, put_blob
 
 logger = logging.getLogger(__name__)
 
 PACKAGE_GLOB = "aod_*.tar.zst"
 UPLOADED_SUFFIX = ".uploaded"
+BLOB_LAYOUT_VERSION = "v1"
+# Packages from before the anomaly type was added to the name have no anomaly part.
+_PACKAGE_NAME = re.compile(r"aod_quick_(?:(?P<anomaly>[a-z]+)_)?(?P<ns>\d+)\.tar\.zst")
 
 
 def uploaded_marker(package: Path) -> Path:
     """Empty file beside a package, recording that it reached the container."""
     return package.with_name(package.name + UPLOADED_SUFFIX)
+
+
+def blob_name(prefix: str, host: str, package_name: str) -> str | None:
+    """Blob path for a package, or None if the name is not one LogCollector produces."""
+    match = _PACKAGE_NAME.fullmatch(package_name)
+    if match is None:
+        return None
+    ns = match["ns"]
+    collected = datetime.fromtimestamp(int(ns) // 10**9, tz=timezone.utc)
+    return (f"{prefix.strip('/')}/{BLOB_LAYOUT_VERSION}/{host}/{collected:%Y-%m-%d}/"
+            f"{collected:%H%M%S}Z-{match['anomaly'] or 'unknown'}-{ns}.tar.zst")
 
 
 class Uploader:
@@ -32,14 +52,15 @@ class Uploader:
         self.controller = controller
         self.config = controller.config.upload
         self.batches_dir = Path(controller.config.aod_output_dir) / "batches"
-        self.blob_prefix = f"{self.config.prefix.strip('/')}/{socket.gethostname()}"
-        self._container = None
+        self.host = socket.gethostname()
+        self.max_bytes = self.config.max_package_size_mb * 1024 * 1024
+        self._token = ManagedIdentityToken(self.config.client_id)
+        self._skipped = set()
         self._last_error = None
 
     def run(self) -> None:
         """Upload pending packages every interval until shutdown."""
-        logger.info("Uploading packages to %s/%s/%s",
-                    self.config.account_url.rstrip("/"), self.config.container, self.blob_prefix)
+        logger.info("Uploading packages to %s/%s", self.config.account_url.rstrip("/"), self.config.container)
         while not self.controller.stop_event.is_set():
             try:
                 self.upload_pending()
@@ -49,55 +70,68 @@ class Uploader:
             except Exception as e:
                 # Log each distinct failure once, so a persistent problem such as
                 # a missing role assignment does not flood the journal.
-                error = (type(e).__name__, getattr(e, "error_code", None))
+                error = (type(e).__name__, getattr(e, "status", None), getattr(e, "code", None))
                 if error != self._last_error:
-                    detail = (str(e).splitlines() or [""])[0]
-                    logger.error("Upload failed (%s), retrying every %ss: %s",
-                                 error[1] or error[0], self.config.interval_sec, detail)
+                    logger.error("Upload failed, retrying every %ss: %s", self.config.interval_sec, e)
                     self._last_error = error
             self.controller.stop_event.wait(self.config.interval_sec)
 
     def upload_pending(self) -> int:
         """Upload every sealed package that has no marker. Returns how many were sent.
 
-        An exception stops the pass: failures here (auth, network, throttling)
-        affect every package alike, so the rest wait for the next interval.
+        A problem with one package (too big, unreadable) skips just that package.
+        An error from Azure or the network stops the pass, since it affects every
+        package alike; the rest wait for the next interval.
         """
-        from azure.core.exceptions import ResourceExistsError
-
         sent = 0
         for package in sorted(self.batches_dir.glob(PACKAGE_GLOB)):
             if self.controller.stop_event.is_set():
                 break
             marker = uploaded_marker(package)
-            if marker.exists():
+            if marker.exists() or package.name in self._skipped:
                 continue
 
-            blob_name = f"{self.blob_prefix}/{package.name}"
+            name = blob_name(self.config.prefix, self.host, package.name)
+            if name is None:
+                self._skip(package, "not a package name AODv2 produces")
+                continue
             try:
-                with open(package, "rb") as data:
-                    self._container_client().upload_blob(blob_name, data, overwrite=False)
-                sent += 1
-                if __debug__:
-                    logger.info("Uploaded %s", blob_name)
+                if package.stat().st_size > self.max_bytes:
+                    self._skip(package, f"larger than max_package_size_mb ({self.config.max_package_size_mb})")
+                    continue
             except FileNotFoundError:
                 continue  # SpaceWatcher removed it after the scan
-            except ResourceExistsError:
-                pass  # an earlier attempt landed before its marker was written
+            except OSError as e:
+                self._skip(package, f"cannot read it: {e}")
+                continue
+
+            # Outside the per-package handling below: an identity endpoint
+            # failure must stop the pass, not get the package skipped.
+            token = self._token.get()
+            try:
+                put_blob(self.config.account_url, self.config.container, name, package, token)
+                sent += 1
+                if __debug__:
+                    logger.info("Uploaded %s", name)
+            except FileNotFoundError:
+                continue
+            except BlobExists:
+                pass
+            except AzureError as e:
+                if e.status == 401:
+                    self._token.invalidate()
+                raise
+            except OSError as e:
+                # put_blob turns network failures into AzureError, so this is
+                # the local file failing to open or read.
+                self._skip(package, f"cannot read it: {e}")
+                continue
 
             if package.exists():
                 marker.touch()
         return sent
 
-    def _container_client(self):
-        if self._container is None:
-            # Imported here so the daemon runs without the SDK when upload is off.
-            from azure.identity import ManagedIdentityCredential
-            from azure.storage.blob import ContainerClient
-
-            self._container = ContainerClient(
-                self.config.account_url,
-                self.config.container,
-                credential=ManagedIdentityCredential(client_id=self.config.client_id),
-            )
-        return self._container
+    def _skip(self, package: Path, reason: str) -> None:
+        """Leave a package on local disk and stop retrying it until the daemon restarts."""
+        self._skipped.add(package.name)
+        logger.warning("Not uploading %s: %s. It stays on local disk.", package.name, reason)

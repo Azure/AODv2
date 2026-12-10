@@ -90,6 +90,7 @@ upload:
   client_id: null
   prefix: aodv2
   interval_sec: 10
+  max_package_size_mb: 64
 ```
 
 ## 🔧 Configuration Sections
@@ -383,8 +384,9 @@ Uploads each collected package to a blob container in your own Azure subscriptio
 | `account_url` | `null` | Blob endpoint, e.g. `https://<account>.blob.core.windows.net`. Must use `https://`. |
 | `container` | `null` | Container that receives packages. |
 | `client_id` | `null` | Client ID of a user-assigned managed identity. `null` uses the system-assigned identity. |
-| `prefix` | `aodv2` | Packages are written to `<prefix>/<hostname>/<package name>`. |
+| `prefix` | `aodv2` | Packages are written to `<prefix>/v1/<hostname>/<YYYY-MM-DD>/<HHMMSS>Z-<anomaly>-<id>.tar.zst`. |
 | `interval_sec` | `10` | How often to look for packages that are not yet uploaded. |
+| `max_package_size_mb` | `64` | Larger packages are not uploaded and stay on local disk. Each package is sent in one request, so the limit is 5000. |
 
 ```yaml
 upload:

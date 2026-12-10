@@ -70,7 +70,7 @@ class LogCollector:
         if __debug__:
             logger.info("Collecting logs for anomaly event %s", anomaly_event)
         anomaly_type = anomaly_event["anomaly"]
-        batch_id = f"{anomaly_event["timestamp"]}"
+        batch_id = f"{anomaly_type.value}_{anomaly_event['timestamp']}"
 
         handlers = self.handlers[anomaly_type]
         if not handlers:  # Check if empty

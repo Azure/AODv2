@@ -49,7 +49,8 @@ Ctrl+C
 
 AODv2 can upload each diagnostic package to a blob container in your own Azure
 subscription. Hosts sign in with their managed identity, so no keys or secrets
-are stored on them. Upload is off by default.
+are stored on them. Uploads use plain HTTPS from the Python standard library,
+so no Azure SDK is needed on the host. Upload is off by default.
 
 **1. Create the storage and grant your VMs write access.** Granting the role
 needs Owner or User Access Administrator on the resource group.
@@ -71,6 +72,11 @@ list or delete any package. Blob versioning is on, so if a package is ever
 overwritten the original is kept. To add VMs later, re-run it with all their
 principal IDs.
 
+For an Azure Arc-enabled server, use the principal ID from
+`az connectedmachine show -g <rg> -n <machine> --query identity.principalId -o tsv`.
+The daemon detects Arc from the `IDENTITY_ENDPOINT` and `IMDS_ENDPOINT`
+environment variables, the same way the Azure SDK does.
+
 **2. Turn upload on** in `config/config.yaml` with the deployment outputs, then
 restart the daemon:
 
@@ -82,12 +88,14 @@ upload:
   client_id: null      # set when using a user-assigned identity
 ```
 
-Packages are uploaded to `aodv2/<hostname>/<package>` within `interval_sec`,
-including packages already on disk when upload is turned on. Each uploaded
-package gets an `.uploaded` marker next to it, and uploaded packages are the
-first deleted when local space runs low. Failures, such as a role assignment
-that is still propagating, are logged once and retried on the next interval.
-Collection never waits on upload.
+Packages are uploaded within `interval_sec` to
+`aodv2/v1/<hostname>/<YYYY-MM-DD>/<HHMMSS>Z-<anomaly>-<id>.tar.zst`, including
+packages already on disk when upload is turned on. Each uploaded package gets an
+`.uploaded` marker next to it, and uploaded packages are the first deleted when
+local space runs low. A package larger than `max_package_size_mb` (default 64)
+is not uploaded; it stays on local disk and a warning is logged. Failures, such
+as a role assignment that is still propagating, are logged once and retried on
+the next interval. Collection never waits on upload.
 
 To read the packages, use an account that has Storage Blob Data Reader:
 
