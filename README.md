@@ -45,6 +45,103 @@ sudo python3 -O src/Controller.py
 Ctrl+C
 ```
 
+## ☁️ Upload to Azure Storage (optional)
+
+AODv2 can upload each diagnostic package to a blob container in your own Azure
+subscription. Hosts sign in with their managed identity, so no keys or secrets
+are stored on them. Uploads use plain HTTPS from the Python standard library,
+so no Azure SDK is needed on the host. Upload is off by default.
+
+**1. Create the storage and grant your VMs write access.** Granting the role
+needs Owner or User Access Administrator on the resource group.
+
+```bash
+# Turns on the VM's system-assigned identity if needed and prints its principal ID
+PRINCIPAL_ID=$(az vm identity assign -g <vm-rg> -n <vm-name> --query systemAssignedIdentity -o tsv)
+
+az deployment group create -g <rg> -f infra/main.bicep \
+  -p uploaderPrincipalIds="[\"$PRINCIPAL_ID\"]" retentionDays=30 quotaGb=50 \
+  --query properties.outputs
+```
+
+[infra/main.bicep](infra/main.bicep) creates a storage account with key access
+disabled, a private container, and a rule that deletes packages after
+`retentionDays`. It grants each VM Storage Blob Data Contributor on the
+container, with a condition that only allows writing blobs, so a VM cannot read,
+list or delete any package. Blob versioning is on, so if a package is ever
+overwritten the original is kept. To add VMs later, re-run it with all their
+principal IDs.
+
+It also creates the sweeper, a function app that keeps the container under
+`quotaGb` (see [Cost](#cost)). Set `quotaGb=0` to leave it out.
+
+For an Azure Arc-enabled server, use the principal ID from
+`az connectedmachine show -g <rg> -n <machine> --query identity.principalId -o tsv`.
+The daemon detects Arc from the `IDENTITY_ENDPOINT` and `IMDS_ENDPOINT`
+environment variables, the same way the Azure SDK does.
+
+**2. Publish the sweeper code** to the function app named in the `sweeperName`
+output. Contributor on the resource group is enough:
+
+```bash
+cd infra/sweeper && zip /tmp/sweeper.zip function_app.py sweeper.py host.json requirements.txt && cd -
+az functionapp deployment source config-zip -g <rg> -n <sweeperName> \
+  --src /tmp/sweeper.zip --build-remote true
+```
+
+**3. Turn upload on** in `config/config.yaml` with the deployment outputs, then
+restart the daemon:
+
+```yaml
+upload:
+  enabled: true
+  account_url: https://<account>.blob.core.windows.net/
+  container: aod-diagnostics
+  client_id: null      # set when using a user-assigned identity
+```
+
+Packages are uploaded within `interval_sec` to
+`aodv2/v1/<hostname>/<YYYY-MM-DD>/<HHMMSS>Z-<anomaly>-<id>.tar.zst`, including
+packages already on disk when upload is turned on. Each uploaded package gets an
+`.uploaded` marker next to it, and uploaded packages are the first deleted when
+local space runs low. A package larger than `max_package_size_mb` (default 64)
+is not uploaded; it stays on local disk and a warning is logged. Failures, such
+as a role assignment that is still propagating, are logged once and retried on
+the next interval. Collection never waits on upload.
+
+To read the packages, use an account that has Storage Blob Data Reader:
+
+```bash
+az storage blob download-batch --auth-mode login --account-name <account> \
+  -s aod-diagnostics -d ./aod-packages
+```
+
+### Cost
+
+Azure charges for each upload request ($0.055 per 10,000 in Central India) and
+for the space used ($0.02 per GB per month). Packages are about 5 KB, so the
+number of uploads matters far more than their size. Two limits keep the bill
+bounded:
+
+- **Uploads per host:** `max_uploads_per_hour` (default 12) caps the requests a
+  host sends in any rolling hour, failed ones included. Packages beyond that
+  stay on local disk and are uploaded in a later hour, oldest first. The worst
+  case is about $0.05 per host per month. If a host keeps collecting faster
+  than this for days, local cleanup can delete its oldest waiting packages
+  before they are uploaded.
+- **Container size:** every hour the sweeper adds up what the packages use,
+  including old versions, and once that passes 90% of `quotaGb` it deletes the
+  oldest packages until usage is under 70%. It never deletes packages younger
+  than `protectHours` (default 24), so the evidence of an ongoing incident is
+  kept even if that means going over budget. Each run's result, including
+  `over_budget`, is written to `sweeper-status.json` in the container; a stale
+  `swept_at` or an `error` field means runs are failing. Hourly runs fit in the
+  Flex Consumption plan's monthly free grant.
+
+The budget is shared by every host. A host that uploads far more than the
+others can push their older packages out. That includes a compromised host
+writing junk, because the upload limit is enforced on the host itself.
+
 ## 📚 Documentation
 
 For comprehensive documentation, see the [docs/](docs/) directory:
@@ -65,6 +162,7 @@ AODv2 implements a multi-threaded architecture with five core components operati
 - **AnomalyWatcher**: Analyzes event batches using pluggable handlers, detects anomalies based on configurable thresholds, and triggers diagnostic collection
 - **LogCollector**: Executes diagnostic collection actions using async semaphore-bounded tasks, compresses logs with zstd, and organizes output by timestamp
 - **SpaceWatcher**: Monitors disk usage autonomously, performs size-based and age-based cleanup to prevent disk space exhaustion
+- **Uploader** (optional): Uploads completed packages to a customer-owned Azure blob container using the VM's managed identity
 
 ### Communication Flow
 
@@ -103,6 +201,7 @@ linux_diagnostics/
 │   ├── EventDispatcher.py        # Event routing from eBPF to Python
 │   ├── LogCollector.py           # Diagnostic data collection and compression
 │   ├── SpaceWatcher.py           # Disk usage monitoring and cleanup
+│   ├── Uploader.py               # Optional upload of packages to Azure Storage
 │   ├── ConfigManager.py          # Configuration loading and validation
 │   ├── shared_data.py            # Shared constants (e.g., SMB commands, error codes)
 │   ├── base/                     # Abstract base classes for core components
@@ -119,6 +218,9 @@ linux_diagnostics/
 │       └── smbsloweraod          # eBPF tool for monitoring SMB latency
 ├── config/                       # Configuration files
 │   └── config.yaml               # Main configuration file (user-editable)
+├── infra/                        # Azure resources for the optional upload
+│   ├── main.bicep                # Storage account, container, retention, uploader access, sweeper
+│   └── sweeper/                  # Hourly function that keeps the container under its size budget
 ├── packages/                     # Package building scripts (DEB and RPM)
 ├── tests/                        # Test suite for the application
 │   ├── test_controller.py        # Unit tests for the Controller

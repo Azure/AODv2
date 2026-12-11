@@ -76,11 +76,22 @@ guardian:
 cleanup:
   cleanup_interval_sec: 60
   max_log_age_days: 2
-  max_total_log_size_mb: 0.5
+  max_total_log_size_mb: 200
 
 # Audit configuration
 audit:
   enabled: true
+
+# Upload configuration (optional)
+upload:
+  enabled: false
+  account_url: null
+  container: null
+  client_id: null
+  prefix: aodv2
+  interval_sec: 10
+  max_package_size_mb: 64
+  max_uploads_per_hour: 12
 ```
 
 ## 🔧 Configuration Sections
@@ -338,12 +349,12 @@ cleanup:
 
 #### `cleanup.max_total_log_size_mb`
 **Type:** Float  
-**Default:** 0.5  
-**Description:** Maximum total size of all log files in megabytes.
+**Default:** 200  
+**Description:** Maximum total size of all log files in megabytes. When upload is enabled, packages that were already uploaded are deleted first.
 
 ```yaml
 cleanup:
-  max_total_log_size_mb: 0.5  # Keep total logs under 512KB
+  max_total_log_size_mb: 200  # Keep total logs under 200MB
 ```
 
 ### 5. Audit Configuration
@@ -363,6 +374,30 @@ audit:
 - Configuration change tracking
 - Anomaly detection events
 - Diagnostic collection records
+
+### 6. Upload Configuration
+
+Uploads each collected package to a blob container in your own Azure subscription, authenticating with the VM's managed identity. The section is optional; when it is absent, upload is disabled. See the README for setting up the storage account.
+
+| Key | Default | Description |
+|---|---|---|
+| `enabled` | `false` | Turn upload on. Requires `account_url` and `container`. |
+| `account_url` | `null` | Blob endpoint, e.g. `https://<account>.blob.core.windows.net`. Must use `https://`. |
+| `container` | `null` | Container that receives packages. |
+| `client_id` | `null` | Client ID of a user-assigned managed identity. `null` uses the system-assigned identity. |
+| `prefix` | `aodv2` | Packages are written to `<prefix>/v1/<hostname>/<YYYY-MM-DD>/<HHMMSS>Z-<anomaly>-<id>.tar.zst`. |
+| `interval_sec` | `10` | How often to look for packages that are not yet uploaded. |
+| `max_package_size_mb` | `64` | Larger packages are not uploaded and stay on local disk. Each package is sent in one request, so the limit is 5000. |
+| `max_uploads_per_hour` | `12` | Most upload requests sent in any rolling hour, failed ones included. Azure bills per request; packages beyond this are uploaded in a later hour. |
+
+```yaml
+upload:
+  enabled: true
+  account_url: https://mydiagacct.blob.core.windows.net
+  container: aod-diagnostics
+```
+
+Unknown keys in this section are rejected at startup.
 
 ## 🎯 Configuration Examples
 
