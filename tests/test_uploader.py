@@ -6,6 +6,7 @@ import threading
 import time
 import unittest
 import urllib.parse
+from collections import deque
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from types import SimpleNamespace
@@ -176,6 +177,56 @@ class UploaderTest(unittest.TestCase):
         self.assertFalse(uploaded_marker(big).exists())
 
         self.assertEqual(uploader.upload_pending(), 0)
+        self.assertEqual(len(self.requests("PUT")), 1)
+
+    def test_hourly_limit_holds_packages_for_a_later_hour(self):
+        packages = [self.package(f"aod_quick_latency_{i}.tar.zst") for i in (1, 2, 3)]
+        uploader = self.uploader(max_uploads_per_hour=2)
+
+        self.assertEqual(uploader.upload_pending(), 2)
+        self.assertEqual(uploader.upload_pending(), 0)
+        self.assertEqual(len(self.requests("PUT")), 2)
+        self.assertFalse(uploaded_marker(packages[2]).exists())
+
+        uploader._requests = deque(t - 3601 for t in uploader._requests)
+        self.assertEqual(uploader.upload_pending(), 1)
+        self.assertTrue(uploaded_marker(packages[2]).exists())
+
+    def test_failed_requests_count_toward_the_hourly_limit(self):
+        self.package("aod_quick_latency_1.tar.zst")
+        uploader = self.uploader(max_uploads_per_hour=2)
+        self.azure.fail = (403, "AuthorizationPermissionMismatch")
+
+        for _ in range(2):
+            with self.assertRaises(AzureError):
+                uploader.upload_pending()
+        self.assertEqual(uploader.upload_pending(), 0)
+        self.assertEqual(len(self.requests("PUT")), 2)
+
+    def test_waiting_packages_go_oldest_first_whatever_the_anomaly_type(self):
+        newer_error = self.package("aod_quick_error_2000.tar.zst")
+        older_latency = self.package("aod_quick_latency_1000.tar.zst")
+        uploader = self.uploader(max_uploads_per_hour=1)
+
+        self.assertEqual(uploader.upload_pending(), 1)
+        self.assertTrue(uploaded_marker(older_latency).exists())
+        self.assertFalse(uploaded_marker(newer_error).exists())
+
+    def test_hitting_the_limit_during_an_outage_is_not_reported_as_recovery(self):
+        self.package("aod_quick_latency_1.tar.zst")
+        uploader = self.uploader(max_uploads_per_hour=1, interval_sec=0.05)
+        self.azure.fail = (403, "AuthorizationPermissionMismatch")
+
+        with self.assertLogs(level="INFO") as logs:
+            thread = threading.Thread(target=uploader.run)
+            thread.start()
+            time.sleep(0.5)
+            uploader.controller.stop_event.set()
+            thread.join()
+
+        messages = "\n".join(logs.output)
+        self.assertIn("Upload failed", messages)
+        self.assertNotIn("Upload recovered", messages)
         self.assertEqual(len(self.requests("PUT")), 1)
 
     def test_slow_identity_endpoint_stops_the_pass_without_skipping_packages(self):

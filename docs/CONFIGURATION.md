@@ -91,6 +91,7 @@ upload:
   prefix: aodv2
   interval_sec: 10
   max_package_size_mb: 64
+  max_uploads_per_hour: 12
 ```
 
 ## 🔧 Configuration Sections
@@ -387,6 +388,7 @@ Uploads each collected package to a blob container in your own Azure subscriptio
 | `prefix` | `aodv2` | Packages are written to `<prefix>/v1/<hostname>/<YYYY-MM-DD>/<HHMMSS>Z-<anomaly>-<id>.tar.zst`. |
 | `interval_sec` | `10` | How often to look for packages that are not yet uploaded. |
 | `max_package_size_mb` | `64` | Larger packages are not uploaded and stay on local disk. Each package is sent in one request, so the limit is 5000. |
+| `max_uploads_per_hour` | `12` | Most upload requests sent in any rolling hour, failed ones included. Azure bills per request; packages beyond this are uploaded in a later hour. |
 
 ```yaml
 upload:

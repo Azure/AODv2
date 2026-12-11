@@ -43,6 +43,7 @@ class UploadConfig:
     prefix: str = "aodv2"
     interval_sec: int = 10
     max_package_size_mb: int = 64  # larger packages stay on local disk
+    max_uploads_per_hour: int = 12  # Azure bills per upload request
 
 
 @dataclass(slots=True, frozen=True)

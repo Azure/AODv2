@@ -64,6 +64,7 @@ upload:
   prefix: aodv2                # blobs go to <prefix>/v1/<hostname>/<date>/<time>Z-<anomaly>-<id>.tar.zst
   interval_sec: 10             # how often to look for packages to upload
   max_package_size_mb: 64      # larger packages are not uploaded and stay on local disk
+  max_uploads_per_hour: 12     # cost limit: Azure bills per upload; the rest wait for a later hour
 
 # ** Use either track_commands (trackonly) or exclude_commands (excludeonly).
 # Mode type will determine which one is used.
