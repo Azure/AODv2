@@ -11,8 +11,10 @@ import sweeper
 app = func.FunctionApp()
 
 
-@app.timer_trigger(schedule="0 0 * * * *", arg_name="timer", run_on_startup=False)
-def sweep_hourly(timer: func.TimerRequest) -> None:
+# The schedule comes from the AOD_SWEEP_SCHEDULE app setting (UTC), so it can be
+# changed without republishing the code.
+@app.timer_trigger(schedule="%AOD_SWEEP_SCHEDULE%", arg_name="timer", run_on_startup=False)
+def sweep_container(timer: func.TimerRequest) -> None:
     container = ContainerClient(
         os.environ["AOD_ACCOUNT_URL"],
         os.environ["AOD_CONTAINER"],

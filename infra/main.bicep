@@ -22,11 +22,14 @@ param retentionDays int = 30
 @description('Principal IDs of the managed identities allowed to upload.')
 param uploaderPrincipalIds array = []
 
-@description('Size budget for the container in GB. Once packages use 90% of it, an hourly sweeper deletes the oldest down to 70%. 0 = no sweeper.')
+@description('Size budget for the container in GB. When the sweeper runs and packages use more than 90% of it, it deletes the oldest down to 70%. 0 = no sweeper.')
 param quotaGb int = 50
 
 @description('The sweeper never deletes packages younger than this many hours, even if that leaves the container over budget.')
 param protectHours int = 24
+
+@description('When the sweeper runs, in UTC, as {second} {minute} {hour} {day} {month} {day-of-week}. Default: daily at 03:00.')
+param sweepSchedule string = '0 0 3 * * *'
 
 resource storage 'Microsoft.Storage/storageAccounts@2023-05-01' = {
   name: storageAccountName
@@ -120,10 +123,10 @@ resource uploaderAssignments 'Microsoft.Authorization/roleAssignments@2022-04-01
   }
 ]
 
-// Sweeper: lifecycle rules can only delete by age, so an hourly function
+// Sweeper: lifecycle rules can only delete by age, so a scheduled function
 // enforces quotaGb (see sweeper/sweeper.py). Flex Consumption lets it use its
 // managed identity for its own storage and code, so account keys stay off,
-// and an hourly run stays within the plan's monthly free grant.
+// and a daily run stays well within the plan's monthly free grant.
 var deploySweeper = quotaGb > 0
 var sweeperName = 'aod-sweeper-${uniqueString(resourceGroup().id, storageAccountName)}'
 var sweeperCodeContainer = 'sweeper-code'
@@ -168,6 +171,7 @@ resource sweeper 'Microsoft.Web/sites@2024-04-01' = if (deploySweeper) {
         { name: 'AOD_CONTAINER', value: containerName }
         { name: 'AOD_QUOTA_BYTES', value: string(quotaGb * 1024 * 1024 * 1024) }
         { name: 'AOD_MIN_AGE_HOURS', value: string(protectHours) }
+        { name: 'AOD_SWEEP_SCHEDULE', value: sweepSchedule }
       ]
     }
     functionAppConfig: {

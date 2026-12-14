@@ -129,18 +129,41 @@ bounded:
   case is about $0.05 per host per month. If a host keeps collecting faster
   than this for days, local cleanup can delete its oldest waiting packages
   before they are uploaded.
-- **Container size:** every hour the sweeper adds up what the packages use,
-  including old versions, and once that passes 90% of `quotaGb` it deletes the
-  oldest packages until usage is under 70%. It never deletes packages younger
-  than `protectHours` (default 24), so the evidence of an ongoing incident is
-  kept even if that means going over budget. Each run's result, including
+- **Container size:** once a day (03:00 UTC by default) the sweeper adds up
+  what the packages use, including old versions, and if that is over 90% of
+  `quotaGb` it deletes the oldest packages until usage is under 70%. It never
+  deletes packages younger than `protectHours` (default 24), so the evidence of
+  an ongoing incident is kept even if that means going over budget. Because it
+  runs once a day, usage can also pass the budget between runs if more than 10%
+  of `quotaGb` is uploaded in a day. Each run's result, including
   `over_budget`, is written to `sweeper-status.json` in the container; a stale
-  `swept_at` or an `error` field means runs are failing. Hourly runs fit in the
-  Flex Consumption plan's monthly free grant.
+  `swept_at` or an `error` field means runs are failing. Daily runs fit well
+  within the Flex Consumption plan's monthly free grant.
 
 The budget is shared by every host. A host that uploads far more than the
 others can push their older packages out. That includes a compromised host
 writing junk, because the upload limit is enforced on the host itself.
+
+**Changing the limits.** All of them are settings:
+
+| Limit | Default | Set at deploy time | Change later |
+|---|---|---|---|
+| Uploads per host per hour | 12 | — | `upload.max_uploads_per_hour` in each host's `config.yaml`, then restart the daemon |
+| Container budget | 50 GB | `quotaGb` | App setting `AOD_QUOTA_BYTES` (in bytes) |
+| Protection for recent packages | 24 hours | `protectHours` | App setting `AOD_MIN_AGE_HOURS` |
+| When the sweeper runs (UTC) | `0 0 3 * * *`, daily at 03:00 | `sweepSchedule` | App setting `AOD_SWEEP_SCHEDULE` |
+| Retention | 30 days | `retentionDays` | Re-run the deployment |
+
+The sweeper's app settings need only Contributor, and take effect without
+republishing the code. For example, a 100 GB budget swept at 01:30 UTC:
+
+```bash
+az functionapp config appsettings set -g <rg> -n <sweeperName> --settings \
+  AOD_QUOTA_BYTES=$((100 * 1024 * 1024 * 1024)) AOD_SWEEP_SCHEDULE="0 30 1 * * *"
+```
+
+The schedule has six fields: `{second} {minute} {hour} {day} {month}
+{day-of-week}`. For example, `0 0 */6 * * *` runs every 6 hours.
 
 ## 📚 Documentation
 
@@ -220,7 +243,7 @@ linux_diagnostics/
 │   └── config.yaml               # Main configuration file (user-editable)
 ├── infra/                        # Azure resources for the optional upload
 │   ├── main.bicep                # Storage account, container, retention, uploader access, sweeper
-│   └── sweeper/                  # Hourly function that keeps the container under its size budget
+│   └── sweeper/                  # Daily function that keeps the container under its size budget
 ├── packages/                     # Package building scripts (DEB and RPM)
 ├── tests/                        # Test suite for the application
 │   ├── test_controller.py        # Unit tests for the Controller
