@@ -126,9 +126,18 @@ when run with `python3 -O`), and logs each distinct problem once as
 | `cannot reach 169.254.169.254` | The machine isn't an Azure VM |
 | `cannot reach <account>.blob...` | `account_url` is wrong, or the network blocks it |
 
-To download the packages, use an account with Storage Blob Data Reader:
+To download the packages you need Storage Blob Data Reader on the container. An
+admin (Owner or User Access Administrator) can grant it:
 
 ```bash
+az role assignment create --assignee <user-or-group> --role "Storage Blob Data Reader" \
+  --scope "$(az storage account show -g <rg> -n <account> --query id -o tsv)/blobServices/default/containers/aod-diagnostics"
+```
+
+Then:
+
+```bash
+mkdir -p aod-packages
 az storage blob download-batch --auth-mode login --account-name <account> \
   -s aod-diagnostics -d ./aod-packages
 ```
