@@ -16,7 +16,7 @@ This document provides advanced guidance for developers and power users, includi
 ### Python Requirements
 
 **Python Version:**
-- Python 3.9+ (based on project configuration)
+- Python 3.10+
 
 ### Python Dependencies
 
