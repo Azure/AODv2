@@ -61,8 +61,9 @@ default.
 Administrator on the resource group.
 
 ```bash
-# Turns on the VM's system-assigned identity if needed and prints its principal ID
-PRINCIPAL_ID=$(az vm identity assign -g <vm-rg> -n <vm-name> --query systemAssignedIdentity -o tsv)
+# The VM's system-assigned identity. If this prints nothing, turn one on first:
+#   az vm identity assign -g <vm-rg> -n <vm-name>
+PRINCIPAL_ID=$(az vm show -g <vm-rg> -n <vm-name> --query identity.principalId -o tsv)
 
 az deployment group create -g <rg> -f infra/main.bicep \
   -p uploaderPrincipalIds="[\"$PRINCIPAL_ID\"]" --query properties.outputs
