@@ -23,11 +23,12 @@ Real-time monitoring and automated diagnostics collection system for Linux envir
 python3 --version
 
 # Clone repository
-git clone <repository-url>
-cd linux_diagnostics
+git clone https://github.com/Azure/AODv2.git
+cd AODv2
 
-# Install dependencies
-pip3 install -r requirements.txt
+# Install dependencies. The daemon runs as root, so install them system-wide:
+sudo apt install python3-numpy python3-yaml python3-zstandard     # Ubuntu, Debian
+sudo dnf install python3-numpy python3-pyyaml python3-zstandard   # RHEL, Fedora
 
 # Run the application
 sudo python3 src/Controller.py 
