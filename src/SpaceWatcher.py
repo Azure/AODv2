@@ -7,6 +7,8 @@ import shutil
 from pathlib import Path
 import numpy as np
 
+from Uploader import uploaded_marker
+
 logger = logging.getLogger(__name__)
 SIZE_DELETE_THRESHOLD = 0.5
 
@@ -24,8 +26,9 @@ class SpaceWatcher:
         self.max_log_age_days = cleanup_config.get("max_log_age_days", 2)  # Default to 2 days if not set
         self.max_total_log_size_mb = cleanup_config.get("max_total_log_size_mb", 200)  # Default to 200 MB if not set
         self.cleanup_interval = cleanup_config.get("cleanup_interval_sec", 60)  # Default to 60 sec if not set
-        self.aod_output_dir = cleanup_config.get("aod_output_dir", "/var/log/aod")  # Default to /var/log/aod if not set
+        self.aod_output_dir = getattr(controller.config, "aod_output_dir", "/var/log/aod")
         self.batches_dir = Path(os.path.join(self.aod_output_dir, "batches"))
+        self.upload_enabled = controller.config.upload.enabled
         self.last_full_cleanup = time.time() - self.max_log_age_days * 24 * 60 * 60  # Initialize to ensure first cleanup runs immediately
         
         # Compression configuration - matches LogCollector's compression method
@@ -113,11 +116,14 @@ class SpaceWatcher:
                     if __debug__:
                         size = entry.stat().st_size if entry.is_file() and entry.name.endswith(self.compression_extension) else sum(f.stat().st_size for f in entry.glob(f"**/*{self.compression_extension}") if f.is_file())
                     shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+                    uploaded_marker(entry).unlink(missing_ok=True)
                     if __debug__:
                         deleted_count += 1
                         space_freed_bytes += size
                         logger.debug("Deleted old batch entry %s (%.1f KB)", entry, size / 1024)
-                except (FileNotFoundError, PermissionError, OSError) as e:
+                except FileNotFoundError:
+                    continue  # already removed, e.g. a marker deleted with its package
+                except (PermissionError, OSError) as e:
                     logger.warning("Failed to delete %s: %s", entry, e)
             
             if __debug__:
@@ -132,25 +138,23 @@ class SpaceWatcher:
                 logger.debug("Full traceback:", exc_info=True)
 
     def cleanup_by_size(self) -> None:
-        """Delete oldest files or directories starting with aod_ until total size is under max_total_log_size_mb."""
+        """Delete sealed packages until total size is under max_total_log_size_mb.
+
+        Already-uploaded packages go first, then the oldest. Staging directories
+        and `.part` files are left alone, since LogCollector may still be writing them.
+        """
         try:
-            entries = list(self.batches_dir.glob("aod_*"))
+            entries = list(self.batches_dir.glob(f"aod_*{self.compression_extension}"))
             if not entries:
                 if __debug__:
                     logger.debug("No eligible AOD entries to cleanup by size")
                 return
 
-            # Sort entries by modification time (oldest first)
-            entries = np.array(entries)
-            entries = entries[np.argsort([e.stat().st_mtime for e in entries])]
+            entries.sort(key=lambda e: (not uploaded_marker(e).exists(), e.stat().st_mtime))
 
-            # Calculate sizes
             def entry_size(e):
                 try:
-                    if e.is_file():
-                        return e.stat().st_size if e.name.endswith(self.compression_extension) else 0
-                    else:
-                        return sum(f.stat().st_size for f in e.glob(f"**/*{self.compression_extension}") if f.is_file())
+                    return e.stat().st_size
                 except (FileNotFoundError, PermissionError, OSError):
                     return 0
 
@@ -168,8 +172,12 @@ class SpaceWatcher:
                 if total_size <= max_allowed_bytes * SIZE_DELETE_THRESHOLD:
                     break
                 size = entry_size(entry)
+                marker = uploaded_marker(entry)
                 try:
-                    shutil.rmtree(entry) if entry.is_dir() else entry.unlink()
+                    if self.upload_enabled and not marker.exists():
+                        logger.warning("Deleting %s to free space before it was uploaded", entry.name)
+                    entry.unlink()
+                    marker.unlink(missing_ok=True)
                     total_size -= size
                     if __debug__:
                         deleted_count += 1

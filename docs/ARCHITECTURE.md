@@ -288,12 +288,12 @@ AOD component {component_name} restarted due to unexpected exit
 - **Root User Requirement:** Must run as root for eBPF program access
 
 ### Prerequisites
-- **Python Version:** Python 3.9 or higher (based on project configuration)
+- **Python Version:** Python 3.10 or higher
 - **Root Access:** Required for eBPF program access and system monitoring
 - **Linux Environment:** Designed for Linux systems with kernel 5.15+ eBPF support (6.8+ required for future eBPF scripts)
 
 ### Installation Flow
-1. **Python Version Check:** Verify Python 3.9+ is available: `python3 --version`
+1. **Python Version Check:** Verify Python 3.10+ is available: `python3 --version`
 2. **Clone Repository:** `git clone <repository-url>`
 3. **Install Dependencies:** `pip3 install -r requirements.txt`
 4. **Configuration Setup:** Edit `config/config.yaml` as needed

@@ -5,7 +5,7 @@ import warnings
 import yaml
 from shared_data import ALL_SMB_CMDS, ALL_ERROR_CODES
 from utils.anomaly_type import AnomalyType
-from utils.config_schema import Config, WatcherConfig, GuardianConfig, AnomalyConfig
+from utils.config_schema import Config, WatcherConfig, GuardianConfig, AnomalyConfig, UploadConfig
 
 logger = logging.getLogger(__name__)
 
@@ -96,7 +96,30 @@ class ConfigManager:
             guardian=guardian,
             cleanup=config_data["cleanup"],
             audit=config_data["audit"],
+            upload=self._parse_upload(config_data),
         )
+
+    def _parse_upload(self, config_data: dict) -> UploadConfig:
+        """Parse the optional upload section; absent means disabled."""
+        upload_data = config_data.get("upload") or {}
+        unknown = set(upload_data) - set(UploadConfig.__dataclass_fields__)
+        if unknown:
+            raise ValueError(f"Unknown key(s) in upload section: {sorted(unknown)}")
+        upload = UploadConfig(**upload_data)
+
+        if not isinstance(upload.interval_sec, (int, float)) or upload.interval_sec <= 0:
+            raise ValueError("upload.interval_sec must be a positive number")
+        # 5000 MiB is the most Azure accepts in a single Put Blob request.
+        if not isinstance(upload.max_package_size_mb, int) or not 0 < upload.max_package_size_mb <= 5000:
+            raise ValueError("upload.max_package_size_mb must be between 1 and 5000")
+        if not isinstance(upload.max_uploads_per_hour, int) or upload.max_uploads_per_hour <= 0:
+            raise ValueError("upload.max_uploads_per_hour must be a positive integer")
+        if upload.enabled:
+            if not upload.account_url or not upload.container:
+                raise ValueError("upload.enabled requires upload.account_url and upload.container")
+            if not str(upload.account_url).startswith("https://"):
+                raise ValueError("upload.account_url must start with https://")
+        return upload
 
     def _check_codes(self, codes, all_codes, code_type):
         """Check that codes are present in all_codes, not duplicated, and not

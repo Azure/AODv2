@@ -544,7 +544,7 @@ def cleanup_by_age() -> None
 ```python
 def cleanup_by_size() -> None
 ```
-**Description:** Removes oldest entries until total size ≤ `max_total_log_size_mb` SIZE_DELETE_THRESHOLD`. Uses numpy for efficient sorting by modification time.
+**Description:** Removes sealed `.tar.zst` packages until total size ≤ `max_total_log_size_mb` × `SIZE_DELETE_THRESHOLD`. Already-uploaded packages are removed first, then the oldest. Staging directories and `.part` files are never removed here.
 
 ---
 

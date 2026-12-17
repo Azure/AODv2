@@ -23,6 +23,7 @@ from EventDispatcher import EventDispatcher
 from AnomalyWatcher import AnomalyWatcher
 from LogCollector import LogCollector
 from SpaceWatcher import SpaceWatcher
+from Uploader import Uploader
 from utils.pdeathsig_wrapper import pdeathsig_preexec
 
 logger = logging.getLogger(__name__)
@@ -71,6 +72,7 @@ class Controller:
         self.anomaly_watcher = AnomalyWatcher(self)
         self.log_collector_manager = LogCollector(self)
         self.space_watcher = SpaceWatcher(self)
+        self.uploader = Uploader(self) if self.config.upload.enabled else None
         if __debug__:
             logger.info("Controller initialization complete")
 
@@ -204,6 +206,8 @@ class Controller:
         self._supervise_thread("AnomalyWatcher", self.anomaly_watcher.run)
         self._supervise_thread("LogCollector", self.log_collector_manager.run)
         self._supervise_thread("SpaceWatcher", self.space_watcher.run)
+        if self.uploader is not None:
+            self._supervise_thread("Uploader", self.uploader.run)
         self.stop_event.wait()
         self._shutdown()
 
