@@ -46,35 +46,11 @@ that node after NFS is active; loader retry is separate from recorder retry.
 
 ## Retrieve an incident (no upload)
 
-Record the **UTC incident window**, cluster/context and affected node(s).
-From a trusted workstation with Python 3, kubectl, GNU tar and zstd, export into a **new**
-directory on protected local storage. The operator needs `get daemonsets`,
-`list/get pods` and `create pods/exec` in this namespace. Exec into a privileged
-collector is powerful access; do not grant it as a general read-only viewer role.
-
-```sh
-python3 deploy_aks/export_logs.py --namespace aod-system \
-  --start 2026-04-01T10:00:00Z --end 2026-04-01T10:15:00Z \
-  --output ./incident-001
-# Add --node NODE_NAME to select one node.
-```
-
-The result is `incident-001/<node-name>/aod_{quick,capture}_*.tar.zst`.
-Selection uses the AOD detection timestamp, start inclusive and end exclusive;
-leave margin around the issue for detection and wait for bundling to finish.
-The exporter checks the local copy's size, compressed frame and tar structure
-before giving it its final name; AOD may still be writing a listed filename.
-A node reporting `0` had no *retained, completed* archives in that window
-at listing time. An unavailable collector, retention race or transfer error
-is a failure, not zero matches: the command exits nonzero and keeps only
-successfully copied archives. Retry into a new directory. Export covers
-currently scheduled collectors, not nodes that have left the cluster.
-
-Review the bundles locally (e.g. `tar --zstd -tf ARCHIVE` lists members).
-They can contain node-wide logs, mount paths, addresses and workload data
-from multiple tenants. Submit only the relevant, approved data through your
-support channel. `kubectl logs` is collector status, **not** the bundles.
-No storage account, credentials, or upload service is required.
+For manual retrieval, give the operator the optional `log_export/` folder.
+Follow the [kubectl log export guide](log_export/README.md) to copy retained
+bundles for a UTC incident window from one node or all collectors. This
+folder is not required for deployment. Exec into a privileged collector is
+powerful access; do not grant it as a general read-only viewer role.
 
 ## Retention and removal
 

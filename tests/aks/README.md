@@ -43,7 +43,7 @@ is enabled.
    done
    sleep 6
    END=$(date -u +%FT%TZ)
-   python3 deploy_aks/export_logs.py --start "$START" --end "$END" --output before
+   python3 deploy_aks/log_export/export_logs.py --start "$START" --end "$END" --output before
    UID_A=$(kubectl -n "$NS" get pod aod-test-writer-a -o jsonpath='{.metadata.uid}')
    UID_B=$(kubectl -n "$NS" get pod aod-test-writer-b -o jsonpath='{.metadata.uid}')
    python3 tests/aks/verify.py "before/$NODE_A" trigger-a.txt "$UID_A"
@@ -83,14 +83,14 @@ is enabled.
    byte-for-byte, then require a fresh pair of events on the replacement:
 
    ```sh
-   python3 deploy_aks/export_logs.py --node "$NODE_A" --start "$START" --end "$END" --output retained
+   python3 deploy_aks/log_export/export_logs.py --node "$NODE_A" --start "$START" --end "$END" --output retained
    diff -qr "before/$NODE_A" "retained/$NODE_A"
    START2=$(date -u +%FT%TZ)
    kubectl -n "$NS" exec -i aod-test-writer-a -- python3 - \
      < tests/aks/trigger.py > trigger-replaced.txt
    sleep 6
    END2=$(date -u +%FT%TZ)
-   python3 deploy_aks/export_logs.py --node "$NODE_A" --start "$START2" --end "$END2" --output after
+   python3 deploy_aks/log_export/export_logs.py --node "$NODE_A" --start "$START2" --end "$END2" --output after
    python3 tests/aks/verify.py "after/$NODE_A" trigger-replaced.txt "$UID_A"
    ```
 

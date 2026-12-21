@@ -60,7 +60,7 @@ workload's share mounted. Each node has **8 MiB of ring-buffer capacity**:
    quick actions. If enabled, it also requests a snapshot from the node's one
    recorder for NFS (`tcpdump` **or** `trace-cmd`, not both).
 3. Quick-action and capture archives land under `/var/lib/aod/batches` on
-   **the detecting node**. An operator uses the [exporter](export_logs.py) to
+   **the detecting node**. An operator uses the [exporter](log_export/export_logs.py) to
    copy retained archives by UTC window and optionally by node to a trusted
    workstation. There is no central collector or automatic upload. Daemon
    status in `kubectl logs` is separate from these diagnostic archives.
