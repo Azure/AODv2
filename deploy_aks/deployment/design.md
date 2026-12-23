@@ -43,35 +43,88 @@ configMapGenerator:
 
 ### 2. Place one collector on each eligible node
 
-From [daemonset.yaml](daemonset.yaml), inside the pod template:
+Which [DaemonSet settings](daemonset.yaml) are necessary? **Required** means
+Kubernetes or the current AOD deployment depends on it. **Feature** means a
+specific capability needs it. **Safeguards** reduce exposure; **tunable** values
+are policy choices, not AOD requirements.
 
-```yaml
-nodeSelector:
-  kubernetes.io/os: linux
-  kubernetes.io/arch: amd64
-```
+| Setting | Necessary? | Why or when to change it |
+|---|---|---|
+| `apiVersion: apps/v1`, `kind: DaemonSet` | Required | Kubernetes runs one collector per eligible node, including new nodes, rather than a fixed replica count. |
+| `metadata.name: aodv2` | Required | The [exporter](../log_export/export_logs.py) looks up this DaemonSet by name to verify pod ownership. |
+| `spec.selector.matchLabels` and `template.metadata.labels`: `app.kubernetes.io/name: aodv2` | Required | The selector must match the pod labels. The exporter also uses this label to find collectors. |
+| `minReadySeconds: 10` | Tunable | Waits ten seconds after a pod becomes Ready before counting it as available during rollout. The default is zero. Neither verifies that NFS probes are collecting events. |
+| `nodeSelector` → `kubernetes.io/os: linux` | Required for Linux support | The collector relies on Linux eBPF, procfs and tracing. Exclude Windows nodes. |
+| `nodeSelector` → `kubernetes.io/arch: amd64` | Required for this build | The native tools target x86-64. Keep Arm64 nodes excluded until a compatible image is built and tested. |
+| `containers[].name: collector` | Required | The exporter targets this container with `kubectl exec -c collector`. |
+| `image: aodv2` | Required | This is the name Kustomize matches. Set the pullable repository and tag in [kustomization.yaml](kustomization.yaml). |
+| `imagePullPolicy: Always` | Tunable | Resolves the image on each start. This is already the default for `:latest` on creation; keeping it explicit also applies it to versioned tags. A registry push alone does not restart pods. |
+| `terminationGracePeriodSeconds: 90` | Tunable | Gives the [controller](../../src/Controller.py) time to request a final snapshot and stop workers. Check shutdown under load before shortening it. |
 
-- A DaemonSet targets nodes rather than a fixed replica count. A new matching,
-  schedulable node gets a collector without a separate install.
-- `imagePullPolicy: Always` resolves the collector's `:latest` tag on each
-  container start. A registry push alone does not change the pod template.
-- `RollingUpdate` with `maxUnavailable: 1` and `maxSurge: 0` replaces collectors
-  one at a time without scheduling a second collector ahead of the old one.
+The omitted `updateStrategy` defaults to `RollingUpdate` with `maxUnavailable: 1`
+and `maxSurge: 0`: replace one collector at a time without starting an extra one.
 
 ### 3. Give the collector the node access it needs
 
-```yaml
-securityContext:
-  privileged: true
-  runAsUser: 0
-  readOnlyRootFilesystem: true
-```
+| Setting | Necessary? | Why or when to change it |
+|---|---|---|
+| `hostNetwork: true` | Feature: node networking | The [socket detector](../../src/handlers/SockconnAnomalyHandler.py) reads node TCP tables and [tcpdump](../../src/handlers/TcpdumpCapture.py) observes node traffic. This does not expose every pod's private network namespace. |
+| `dnsPolicy: ClusterFirstWithHostNet` | Feature: cluster DNS | Keeps Kubernetes DNS with host networking. Current NFS monitoring does not require cluster names. Omitting it changes resolver behavior to node DNS. |
+| `automountServiceAccountToken: false` | Safeguard | The collector does not call the Kubernetes API. Avoid injecting a token; the external exporter uses the operator's kubeconfig. |
+| `securityContext.privileged: true` | Keep for the tested setup | The [entrypoint](../image/entrypoint.sh) mounts bpffs before the NFS tools attach to the kernel. Only the privileged profile passed the [one-node check](#one-node-aks-check). It grants much broader access to the node, so restrict who can deploy or exec into the pod. |
+| `securityContext.runAsUser: 0` | Required | AOD must run as root (UID 0). |
+| `securityContext.readOnlyRootFilesystem: true` | Safeguard | Protects the image filesystem while allowing writes to the designated [volume mounts](#volume-mounts). |
+| `env` → `AOD_CONFIG=/etc/aodv2/config.yaml` | Required | Selects the mounted ConfigMap file instead of the controller's image-relative fallback. |
+| `env` → `AOD_LOG_STDERR=1` | Feature: `kubectl logs` | Sends AOD status to stderr for operators. Node syslog is a separate destination. |
 
-- The collector runs as trusted root in the pod. It shares the node network
-  for socket monitoring and packet capture, not the host PID or IPC namespace.
-  It does not need a Kubernetes service-account token or the workload's PVC.
-- The image's root filesystem stays read-only. The [volume mounts](#volume-mounts)
-  provide the writable paths and node resources the collector actually uses.
+`hostPID` and `hostIPC` default to `false`. Neither namespace needs to be
+shared. Enabling `hostPID` would also break the [entrypoint's](../image/entrypoint.sh)
+PID 1 check. Host networking does not share the node's mount namespace.
+
+For future automatic uploads, verify DNS resolution for the storage endpoint
+and configure Azure authentication separately. Blob upload alone does not
+require cluster DNS or the default Kubernetes API token.
+
+#### Resource sizing per collector
+
+| Setting | Necessary? | Why or when to change it |
+|---|---|---|
+| `resources.requests.cpu: 100m` | Tunable | The scheduler accounts for 0.1 CPU per node. This also affects CPU share under contention, not maximum usage. No CPU limit is set here. |
+| `resources.requests.memory: 128Mi` | Tunable | Scheduling estimate, not a cap. Removing it while keeping the limit can make Kubernetes use the limit as the request. |
+| `resources.limits.memory: 512Mi` | Tunable safeguard | Bounds container memory. Exceeding it can cause an OOM kill and interrupt collection. It does not limit node disk usage. |
+
+These are starting values, not measured production requirements. Before
+tuning, compare steady usage with peaks during sustained NFS traffic,
+concurrent triggers and capture compression. Check restarts and workload
+latency, not just whether the pod stays Ready.
+
+#### One-node AKS check
+
+On Ubuntu 24.04 (kernel 6.8, containerd 2.3), we tested the same image as
+root with private bpffs, read-only tracefs and temporary output. Both
+non-privileged profiles used `RuntimeDefault` seccomp.
+
+| Profile | Result |
+|---|---|
+| Non-privileged, default capabilities | bpffs mount failed: permission denied. |
+| Non-privileged, drop all then add `SYS_ADMIN`, `BPF`, `PERFMON` | bpffs mount reported already mounted or busy. The cause was not established. |
+| Privileged | Both NFS tools ran. WRITE and missing-file events produced bundles matching the workload's NFS mount, with all four quick-action logs nonempty. |
+
+Both failures occurred **before** probe attachment. This comparison does not
+establish the minimum permissions for eBPF. Admission policies warned about
+privilege, root, host networking, capabilities and the missing CPU limit;
+clusters enforcing those policies may reject the pod.
+
+| Privileged collector | CPU mean / highest 1 s sample | Memory working set mean / highest sample |
+|---|---|---|
+| Idle (26 s) | 4.4m / 4.9m | 69 / 69 MiB |
+| 200 writes with fsync and 200 missing lookups over 20 s | 62m / 72m | 77 / 85 MiB |
+
+The [test profile](../../tests/aks/config.yaml) produced 41 quick bundles
+during the load window. Peak cgroup memory was 89.3 MiB with no OOM kills
+or restarts. Measurements include the in-container sampler. This short run
+did not cover packet capture, trace recording or uploads; it does not
+justify lowering the resource settings.
 
 ### 4. Tell AOD what to observe and where to write
 
@@ -150,29 +203,29 @@ memory and extracts to that directory when stopped for a snapshot.
 
 ### Configuration, output, and scratch space
 
-| Name | Source | Path in collector | Access | Why AOD needs it |
+| Name | Source | Path in collector | Access | Necessary? |
 |---|---|---|---|---|
-| `config` | Generated ConfigMap `aodv2-config` (name gets a content hash) | `/etc/aodv2` | Read-only | Its `config.yaml` key becomes `/etc/aodv2/config.yaml`, the file named by `AOD_CONFIG`. This delivers the cluster's rules without baking them into the image. |
-| `output` | Node `/var/lib/aod` (`DirectoryOrCreate`) | `/var/lib/aod` | Read-write | AOD writes active recordings and diagnostic bundles here. Kubernetes creates the directory if absent. Bundles survive replacement of the pod **on that node**, but can be lost when the node is removed. |
-| `tmp` | Pod `emptyDir` | `/tmp` | Read-write | Gives tools writable scratch space in the image's initial working directory despite the read-only root. It lasts for the life of the pod; it is **not** where AOD keeps incident bundles. |
+| `config` | Generated ConfigMap `aodv2-config` (name gets a content hash) | `/etc/aodv2` | Read-only | **Required.** Its `config.yaml` key supplies the file named by `AOD_CONFIG`. |
+| `output` | Node `/var/lib/aod` (`DirectoryOrCreate`) | `/var/lib/aod` | Read-write | **Required.** Kubernetes creates this directory if absent. Recordings and bundles survive pod replacement on the same node, not necessarily node removal. The exporter expects `batches` here. |
+| `tmp` | Pod `emptyDir` | `/tmp` | Read-write | **Optional scratch space.** No default NFS action writes here. Check enabled tools before removing their writable working directory. |
 
 ### Kernel instrumentation
 
-| Name | Source | Path in collector | Access | Why AOD needs it |
+| Name | Source | Path in collector | Access | Necessary? |
 |---|---|---|---|---|
-| `pins` | Separate pod `emptyDir` | `/sys/fs/bpf` | Read-write, private | The [entrypoint](../image/entrypoint.sh) mounts a BPF filesystem here so loaders and the reader can open the same map by name (`aodrb`). `mountPropagation: None` keeps this mount off the host. The pin names the buffer; its **events live in kernel RAM**, not in the directory. |
-| `btf` | Node `/sys/kernel/btf` (`Directory`) | `/sys/kernel/btf` | Read-only | Supplies type information for the **running node kernel** and its available modules. The eBPF loaders use it to interpret kernel structures and select compatible hooks. |
-| `tracing` | Node `/sys/kernel/tracing` (`Directory`) | `/sys/kernel/tracing` | Read-write | Exposes the node's trace events. Write access lets the optional [trace-cmd recorder](../../src/handlers/TraceCmdCapture.py) start, stop, extract, and reset the **shared node tracer**. Unlike `pins`, this is not private. The manifest mounts it writable even when recording is off. |
+| `pins` | Separate pod `emptyDir` | `/sys/fs/bpf` | Read-write, private | **Required.** The [entrypoint](../image/entrypoint.sh) checks for a private mount, then mounts bpffs so the tools and reader can share `aodrb`. Propagation defaults to `None`. Events live in kernel RAM. |
+| `btf` | Node `/sys/kernel/btf` (`Directory`) | `/sys/kernel/btf` | Read-only | **Required by the tested eBPF setup.** Loaders use running kernel and module type information to interpret kernel structures and select hooks. |
+| `tracing` | Node `/sys/kernel/tracing` (`Directory`) | `/sys/kernel/tracing` | Read-write | **Feature-dependent access.** NFS probes inspect trace events. The optional [trace-cmd recorder](../../src/handlers/TraceCmdCapture.py) needs write access to control the **shared node tracer**. The mount defaults to writable even when recording is off; test read-only access before restricting it. |
 
 ### Node logs and mount inventory
 
-| Name | Source | Path in collector | Access | Why AOD needs it |
+| Name | Source | Path in collector | Access | Necessary? |
 |---|---|---|---|---|
-| `syslog` | Node `/dev/log` (`Socket`) | `/dev/log` | Read-only mount | AOD **sends its own warnings and errors** to the node's syslog service. A read-only mount still permits sending messages through the socket. This is not how AOD reads logs for a bundle. |
-| `logs` | Node `/var/log` (`Directory`) | `/var/log` | Read-only | The [syslogs action](../../src/handlers/SysLogsQuickAction.py) reads `/var/log/syslog` here if present. `journalctl` can also read persistent journal files under `/var/log/journal` on nodes that keep them. |
-| `run-logs` | Node `/run/log` (`Directory`) | `/run/log` | Read-only | Exposes volatile journal files under `/run/log/journal`. Mounting `/var/log` alone would miss journal entries on nodes that keep them only until reboot. |
-| `machine-id` | Node `/etc/machine-id` (`File`) | `/etc/machine-id` | Read-only | Gives `journalctl` the node's machine identity when opening its journals. Both the journal action and the [kernel-log action](../../src/handlers/DmesgQuickAction.py) use `journalctl`. The ID is not a log itself. |
-| `node-mounts` | Node `/proc/1/mounts` (`File`) | `/reference/node-mounts` | Read-only | The [mounts action](../../src/handlers/MountsQuickAction.py) reads the path selected by `mounts_path` to capture the **node's** mount list. Reading the pod's `/proc/mounts` would give a different view. This exposes mount metadata, not files on the customer's share. |
+| `syslog` | Node `/dev/log` (`Socket`) | `/dev/log` | Read-only mount | **Feature: node logging.** AOD [sends warnings and errors](../../src/utils/syslogger.py) through the socket even on a read-only mount. This is not an input to log bundles. |
+| `logs` | Node `/var/log` (`Directory`) | `/var/log` | Read-only | **Feature: persistent logs.** The [syslogs action](../../src/handlers/SysLogsQuickAction.py) reads `/var/log/syslog` if present. `journalctl` can also read `/var/log/journal`. |
+| `run-logs` | Node `/run/log` (`Directory`) | `/run/log` | Read-only | **Feature: volatile journals.** Exposes `/run/log/journal` on nodes that keep logs only until reboot. |
+| `machine-id` | Node `/etc/machine-id` (`File`) | `/etc/machine-id` | Read-only | **Feature: node journal identification.** Both the journal and [kernel-log](../../src/handlers/DmesgQuickAction.py) actions use `journalctl`. NFS probes do not need this file. |
+| `node-mounts` | Node `/proc/1/mounts` (`File`) | `/reference/node-mounts` | Read-only | **Feature: node mount inventory.** The [mounts action](../../src/handlers/MountsQuickAction.py) reads `mounts_path` instead of the pod's `/proc/mounts`. This exposes mount metadata, not share contents. |
 
 **Startup vs. feature use:** Kubernetes checks every declared `hostPath`
 before the container starts, even if a related action is disabled. `Directory`,

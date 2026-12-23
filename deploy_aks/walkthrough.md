@@ -48,45 +48,45 @@ Build from the repository root. `COPY` sources below are relative to that root; 
 | Lines | Setting | Meaning |
 |---|---|---|
 | 1-4 | `apiVersion: apps/v1`; `kind: DaemonSet`; `metadata.name: aodv2` | Defines a Kubernetes workload named `aodv2` whose controller maintains one pod on each eligible node. |
-| 5-7, 12-15 | `spec.selector.matchLabels`; `template.metadata.labels`; `template.spec` | The selector identifies the pods this DaemonSet manages. The template gives each new pod the matching label and describes how to run it. |
-| 8-10 | `RollingUpdate`; `maxUnavailable: 1`; `maxSurge: 0` | During updates Kubernetes can take one collector offline at a time; it does not start an extra collector ahead of the old one. |
-| 11 | `minReadySeconds: 10` | A new pod must stay Ready for ten seconds before it counts as available. This does not verify that its NFS probes are collecting events. |
-| 16-18 | `nodeSelector`: `linux`, `amd64` | Both node labels must match. Unlike `matchLabels` above, this selects **nodes**, not pods. |
-| 19-20 | `hostNetwork: true`; `ClusterFirstWithHostNet` | Shares the node network so the collector can observe node TCP connections and traffic. The DNS policy keeps cluster service-name resolution for this host-network pod. |
-| 21-22 | `hostPID: false`; `hostIPC: false` | Does not join the node's process-ID or interprocess-communication namespaces. Sharing the kernel is enough for the eBPF probes to run. |
-| 23 | `automountServiceAccountToken: false` | Does not automatically put Kubernetes API credentials in the pod. The collector does not need them to observe NFS. |
-| 24 | `terminationGracePeriodSeconds: 90` | Gives the pod up to 90 seconds to shut down before Kubernetes can force it to stop. |
+| 5-7, 9-12 | `spec.selector.matchLabels`; `template.metadata.labels`; `template.spec` | The selector identifies the pods this DaemonSet manages. The template gives each new pod the matching label and describes how to run it. |
+| 8 | `minReadySeconds: 10` | A new pod must stay Ready for ten seconds before it counts as available. This does not verify that its NFS probes are collecting events. |
+| 13-15 | `nodeSelector`: `linux`, `amd64` | Both node labels must match. Unlike `matchLabels` above, this selects **nodes**, not pods. |
+| 16-17 | `hostNetwork: true`; `ClusterFirstWithHostNet` | Shares the node network so the collector can observe node TCP connections and traffic. The DNS policy keeps cluster service-name resolution for this host-network pod. |
+| 18 | `automountServiceAccountToken: false` | Does not automatically put Kubernetes API credentials in the pod. The collector does not need them to observe NFS. |
+| 19 | `terminationGracePeriodSeconds: 90` | Gives the pod up to 90 seconds to shut down before Kubernetes can force it to stop. |
+
+The default DaemonSet rollout replaces one collector at a time without a surge. The pod uses the default isolated PID and IPC namespaces, even though it shares the node network.
 
 ### Collector process
 
 | Lines | Setting | Meaning |
 |---|---|---|
-| 25-27 | `containers`; `name: collector`; `image: aodv2` | Defines the container addressed by `kubectl logs ... -c collector`. Kustomize replaces its short image name before deployment. |
-| 28 | `imagePullPolicy: Always` | Resolves `:latest` at each container start. Cached layers can be reused; running containers do not update in place. |
-| 29-31 | `securityContext`; `privileged: true`; `runAsUser: 0` | Runs as root with broad node-level privileges for kernel tracing and mounting the BPF filesystem. Only trusted operators should control this pod. |
-| 32 | `readOnlyRootFilesystem: true` | Prevents writes to the container's root filesystem. Explicit writable mounts still work. |
-| 33-34 | `AOD_CONFIG=/etc/aodv2/config.yaml` | Tells AOD to read the config file mounted from the generated ConfigMap. |
-| 35 | `AOD_LOG_STDERR=1` | Makes AOD status visible in `kubectl logs`. It does not disable sending warnings and errors to `/dev/log`. |
-| 36-37 | `resources.requests`: `100m` CPU, `128Mi` memory | Kubernetes schedules for a request of one tenth of a CPU and 128 MiB of memory. These aren't usage measurements or upper bounds. |
-| 38 | `resources.limits.memory: 512Mi` | Sets the container's memory cap; exceeding it can cause an out-of-memory kill. This manifest sets no CPU limit. |
+| 20-22 | `containers`; `name: collector`; `image: aodv2` | Defines the container addressed by `kubectl logs ... -c collector`. Kustomize replaces its short image name before deployment. |
+| 23 | `imagePullPolicy: Always` | Resolves `:latest` at each container start. Cached layers can be reused; running containers do not update in place. |
+| 24-26 | `securityContext`; `privileged: true`; `runAsUser: 0` | Runs as root with broad node-level privileges for kernel tracing and mounting the BPF filesystem. Only trusted operators should control this pod. |
+| 27 | `readOnlyRootFilesystem: true` | Prevents writes to the container's root filesystem. Explicit writable mounts still work. |
+| 28-29 | `AOD_CONFIG=/etc/aodv2/config.yaml` | Tells AOD to read the config file mounted from the generated ConfigMap. |
+| 30 | `AOD_LOG_STDERR=1` | Makes AOD status visible in `kubectl logs`. It does not disable sending warnings and errors to `/dev/log`. |
+| 31-32 | `resources.requests`: `100m` CPU, `128Mi` memory | Kubernetes schedules for a request of one tenth of a CPU and 128 MiB of memory. These aren't usage measurements or upper bounds. |
+| 33 | `resources.limits.memory: 512Mi` | Sets the container's memory cap; exceeding it can cause an out-of-memory kill. This manifest sets no CPU limit. |
 
 ### Volumes: read each pair of lines together
 
-`volumes` (line 52) defines **where something comes from**. `volumeMounts` (line 39) defines **where the container sees it**. The `name` connects the two. A `hostPath` is on this particular node; an `emptyDir` starts empty for this pod and is discarded when the pod is removed.
+`volumes` (line 47) defines **where something comes from**. `volumeMounts` (line 34) defines **where the container sees it**. The `name` connects the two. A `hostPath` is on this particular node; an `emptyDir` starts empty for this pod and is discarded when the pod is removed.
 
 | Mount / source lines | Volume | Source → path in container | Why it is there |
 |---|---|---|---|
-| 40 / 53 | `config` | Generated ConfigMap → `/etc/aodv2` (read-only) | The `config.yaml` key appears as the file named by `AOD_CONFIG`. |
-| 41 / 54 | `output` | Node `/var/lib/aod` → same path (writable) | `DirectoryOrCreate` lets Kubernetes create the directory if absent. Bundles stay on that node when the pod is replaced. |
-| 42 / 55 | `tmp` | `emptyDir` → `/tmp` (writable) | Gives tools scratch space even though the container root is read-only. |
-| 43 / 56 | `pins` | Separate `emptyDir` → `/sys/fs/bpf` | Provides a private mount point. `mountPropagation: None` keeps the entrypoint's BPF mount from propagating to the host. The ring-buffer **data** is in kernel RAM, not in this directory. |
-| 44 / 57 | `btf` | Node `/sys/kernel/btf` → same path (read-only) | Exposes kernel type information used by the loaders to interpret kernel data and select tracing hooks. |
-| 45-46 / 58 | `tracing` | Node `/sys/kernel/tracing` → same path (writable) | Exposes trace events. Optional `trace-cmd` recording needs to start, stop and reset the **node's** tracer, not a private pod tracer. |
-| 47 / 59 | `syslog` | Node `/dev/log` → same path (read-only mount) | `type: Socket` requires an existing Unix socket. AOD can still **send** warnings through the socket; this is not a log file. |
-| 48 / 60 | `logs` | Node `/var/log` → same path (read-only) | Reads node logs such as `/var/log/syslog` into diagnostics; also exposes persistent journal files if present. |
-| 49 / 61 | `run-logs` | Node `/run/log` → same path (read-only) | Lets `journalctl` read runtime journal files on nodes that use them. |
-| 50 / 62 | `machine-id` | Node `/etc/machine-id` → same file (read-only) | Gives `journalctl` the node's machine identity when reading its journals. |
-| 51 / 63 | `node-mounts` | Node `/proc/1/mounts` → `/reference/node-mounts` (read-only) | Lets AOD snapshot the **node's** mounts rather than the pod's. It exposes the mount list, not the contents of any NFS share. |
+| 35 / 48 | `config` | Generated ConfigMap → `/etc/aodv2` (read-only) | The `config.yaml` key appears as the file named by `AOD_CONFIG`. |
+| 36 / 49 | `output` | Node `/var/lib/aod` → same path (writable) | `DirectoryOrCreate` lets Kubernetes create the directory if absent. Bundles stay on that node when the pod is replaced. |
+| 37 / 50 | `tmp` | `emptyDir` → `/tmp` (writable) | Gives tools scratch space even though the container root is read-only. |
+| 38 / 51 | `pins` | Separate `emptyDir` → `/sys/fs/bpf` | Mount propagation defaults to `None`, keeping the entrypoint's BPF mount private. The ring-buffer **data** is in kernel RAM, not in this directory. |
+| 39 / 52 | `btf` | Node `/sys/kernel/btf` → same path (read-only) | Exposes kernel type information used by the loaders to interpret kernel data and select tracing hooks. |
+| 40-41 / 53 | `tracing` | Node `/sys/kernel/tracing` → same path (writable) | Exposes trace events. Optional `trace-cmd` recording needs to start, stop and reset the **node's** tracer, not a private pod tracer. |
+| 42 / 54 | `syslog` | Node `/dev/log` → same path (read-only mount) | `type: Socket` requires an existing Unix socket. AOD can still **send** warnings through the socket; this is not a log file. |
+| 43 / 55 | `logs` | Node `/var/log` → same path (read-only) | Reads node logs such as `/var/log/syslog` into diagnostics; also exposes persistent journal files if present. |
+| 44 / 56 | `run-logs` | Node `/run/log` → same path (read-only) | Lets `journalctl` read runtime journal files on nodes that use them. |
+| 45 / 57 | `machine-id` | Node `/etc/machine-id` → same file (read-only) | Gives `journalctl` the node's machine identity when reading its journals. |
+| 46 / 58 | `node-mounts` | Node `/proc/1/mounts` → `/reference/node-mounts` (read-only) | Lets AOD snapshot the **node's** mounts rather than the pod's. It exposes the mount list, not the contents of any NFS share. |
 
 For `hostPath`, `Directory`, `File` and `Socket` require an existing path of that type. If the check fails on a node, its collector cannot start. Only `output` uses `DirectoryOrCreate`.
 
