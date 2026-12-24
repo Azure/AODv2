@@ -52,6 +52,8 @@ kubectl --context "$CTX" -n "$NS" get pods -l app.kubernetes.io/name=aodv2 -o wi
 Expect one Ready collector pod per intended node; the `NODE` column shows
 where each runs. This verifies rollout, not that a diagnostic event occurred.
 Diagnostics stay on the collecting node; nothing is uploaded.
+To check for detections and see whether collection finished, follow
+[Detect an anomaly](detect_anomalies.md).
 
 ### Optional: roll out a newly published image
 

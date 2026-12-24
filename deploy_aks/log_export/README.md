@@ -66,6 +66,11 @@ python3 export_logs.py --context "$CTX" --namespace "$NS" \
   --output "$EXPORT_DIR"
 ```
 
+**Not sure when the incident happened?** To narrow the export, first
+[check the collector logs for anomaly detections](../deployment/detect_anomalies.md).
+Use the UTC detection time to choose your window and confirm collection
+finished before exporting.
+
 Both options accept NFS, SMB, I/O, and full-system AOD bundles, depending
 on what the collector is configured to collect.
 

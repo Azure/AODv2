@@ -64,6 +64,8 @@ workload's share mounted. Each node has **8 MiB of ring-buffer capacity**:
    copy retained archives, optionally filtered by UTC window and node, to a trusted
    workstation. There is no central collector or automatic upload. Daemon
    status in `kubectl logs` is separate from these diagnostic archives.
+   See [how stderr and syslog differ](deployment/design.md#how-aod-messages-reach-kubectl-logs)
+   and [how to check for anomalies](deployment/detect_anomalies.md).
 
 ### Ring-buffer memory
 

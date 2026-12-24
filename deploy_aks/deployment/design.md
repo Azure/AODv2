@@ -75,7 +75,7 @@ and `maxSurge: 0`: replace one collector at a time without starting an extra one
 | `securityContext.runAsUser: 0` | Required | AOD must run as root (UID 0). |
 | `securityContext.readOnlyRootFilesystem: true` | Safeguard | Protects the image filesystem while allowing writes to the designated [volume mounts](#volume-mounts). |
 | `env` → `AOD_CONFIG=/etc/aodv2/config.yaml` | Required | Selects the mounted ConfigMap file instead of the controller's image-relative fallback. |
-| `env` → `AOD_LOG_STDERR=1` | Feature: `kubectl logs` | Sends AOD status to stderr for operators. Node syslog is a separate destination. |
+| `env` → `AOD_LOG_STDERR=1` | Feature: `kubectl logs` | Enables a second destination for AOD messages without replacing node syslog. |
 
 `hostPID` and `hostIPC` default to `false`. Neither namespace needs to be
 shared. Enabling `hostPID` would also break the [entrypoint's](../image/entrypoint.sh)
@@ -84,6 +84,21 @@ PID 1 check. Host networking does not share the node's mount namespace.
 For future automatic uploads, verify DNS resolution for the storage endpoint
 and configure Azure authentication separately. Blob upload alone does not
 require cluster DNS or the default Kubernetes API token.
+
+#### How AOD messages reach `kubectl logs`
+
+[Controller.main](../../src/Controller.py) reads `AOD_LOG_STDERR` at startup.
+When set to `1`, [setup_logging](../../src/utils/syslogger.py) adds a Python
+handler that writes to standard error (INFO and above by default). The container
+runtime records stdout and stderr. The operator's `kubectl logs` command reads
+those records through the Kubernetes API and kubelet; AOD does not call the API.
+
+The same logger still sends WARNING and above to the node's `/dev/log` socket
+by default, just as on a VM. A CRITICAL anomaly message goes to both destinations;
+an INFO status message normally appears only in the container log. Neither
+destination is the diagnostic archive. The `syslogs` quick action separately
+**reads** the node's `/var/log/syslog` if present. See
+[Detect an anomaly](detect_anomalies.md) for the operator commands.
 
 #### Resource sizing per collector
 
