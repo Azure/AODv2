@@ -75,10 +75,27 @@ class TestExport(unittest.TestCase):
             return export_logs.export(self.args)
 
     def run_cli(self, *options):
-        argv = ["export_logs.py", "--namespace", "test", "--start", "1970-01-01T00:00:00Z",
-                "--end", "1970-01-01T00:00:01Z", "--output", str(self.args.output), *options]
+        argv = ["export_logs.py", "--namespace", "test", "--output", str(self.args.output), *options]
         with patch.object(sys, "argv", argv), patch("os.umask"), patch("subprocess.run", side_effect=self.kubectl):
             return export_logs.main()
+
+    def test_cli_optional_time_bounds(self):
+        node = self.root / "node-a"
+        stage = node / "aod_quick_0_nfs_error"
+        stage.mkdir()
+        quick = Path(LogCollector._bundle_quick_actions(str(stage)))
+        capture = node / "aod_capture_1000000000_nfs_latency.tar.zst"
+        capture.write_bytes(quick.read_bytes())
+        cutoff = "1970-01-01T00:00:01Z"
+        for options, expected in [
+            ([], {quick.name, capture.name}),
+            (["--start", cutoff], {capture.name}),
+            (["--end", cutoff], {quick.name}),
+        ]:
+            with self.subTest(options=options):
+                self.args.output = self.root / ("export" + "".join(options))
+                self.assertEqual(self.run_cli("--node", "node-a", *options), 0)
+                self.assertEqual({p.name for p in (self.args.output / "node-a").iterdir()}, expected)
 
     def test_cli_uses_explicit_context_for_discovery_listing_and_copy(self):
         self.args.context = "incident-cluster"

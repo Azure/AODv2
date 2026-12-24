@@ -47,8 +47,8 @@ The DaemonSet still mounts tracefs writable even when `trace-cmd` is off.
 
 For manual retrieval, give the operator the optional `log_export/` folder.
 Follow the [kubectl log export guide](log_export/README.md) to copy retained
-bundles for a UTC incident window from one node or all collectors. This
-folder is not required for deployment. Exec into a privileged collector is
+bundles from one node or all collectors, optionally filtered by UTC incident
+window. This folder is not required for deployment. Exec into a privileged collector is
 powerful access; do not grant it as a general read-only viewer role.
 
 ## Retention and removal

@@ -28,12 +28,7 @@ Choose the context used to deploy AOD. Passing `--context` to the exporter
 targets that context for every kubectl command without changing your
 kubeconfig. If you omit it, kubectl uses its current context.
 
-### 2. Choose the incident window and export
-
-Use UTC times around the incident. The start is included; the end is excluded.
-The filter uses AOD's detection time, not the file's modification time.
-The exporter accepts NFS, SMB, I/O, and full-system AOD bundle names; which
-bundles exist depends on the collector configuration.
+### 2. Choose a local output directory
 
 Set `OUTPUT_DIR` to a protected local directory. **If it already exists,
 skip the `mkdir` command.**
@@ -43,9 +38,26 @@ OUTPUT_DIR="$HOME/aod-logs"
 mkdir -p -m 700 "$OUTPUT_DIR"
 ```
 
-Run the following block for each export, including retries. The shell uses
-the current UTC time to name the subdirectory. The exporter creates it and
-refuses to reuse an existing one, so don't create `EXPORT_DIR` yourself.
+### 3. Export all bundles or choose a time window
+
+Run **one** of the blocks below for each export, including retries. The shell
+uses the current UTC time to name the subdirectory. The exporter creates it
+and refuses to reuse an existing one, so don't create `EXPORT_DIR` yourself.
+
+**Export all retained bundles and review them locally.** Omit both `--start`
+and `--end` to copy every completed AOD bundle still available on the selected
+nodes. By default this covers all running collectors, so check local disk
+space before a large export.
+
+```sh
+EXPORT_DIR="$OUTPUT_DIR/$(date -u +%Y-%m-%d_%H-%M-%S)"
+python3 export_logs.py --context "$CTX" --namespace "$NS" \
+  --output "$EXPORT_DIR"
+```
+
+**Filter by UTC detection time.** Use `--start` for bundles detected at or
+after a time, `--end` for bundles detected before a time, or both for a
+specific window. The filter does not use the file's modification time.
 
 ```sh
 EXPORT_DIR="$OUTPUT_DIR/$(date -u +%Y-%m-%d_%H-%M-%S)"
@@ -53,6 +65,9 @@ python3 export_logs.py --context "$CTX" --namespace "$NS" \
   --start 2026-04-01T10:00:00Z --end 2026-04-01T10:15:00Z \
   --output "$EXPORT_DIR"
 ```
+
+Both options accept NFS, SMB, I/O, and full-system AOD bundles, depending
+on what the collector is configured to collect.
 
 Omit the node option to check all currently scheduled collectors. To restrict
 the same command, add `--node node-a` or `--nodes node-a node-b`. Use Kubernetes
@@ -62,7 +77,7 @@ node has no usable collector, the exporter reports the skip and continues
 with the available collectors. It does not check the DaemonSet's desired
 node count. Nodes that have left the cluster cannot be queried.
 
-### 3. Check what was copied
+### 4. Check what was copied
 
 The script reports the result for each node. Copies are grouped
 by node in the output directory:
@@ -74,8 +89,8 @@ find "$EXPORT_DIR" -type f -name '*.tar.zst'
 - **No logs available:** AOD has not created `/var/lib/aod/batches` on that
   node. This is not an export failure. There is no need to create the directory;
   the exporter continues with the remaining nodes.
-- **Zero archives:** The node's bundle directory exists but contains no matching
-  retained archives in the window.
+- **Zero archives:** The node's bundle directory exists but contains no
+  retained archives matching your selection.
 - **Skipping:** The exporter could not inspect this node. It reports
   whether no collector was found, a pod is marked for deletion with no
   replacement, a pod is not running (with its name and phase), or multiple

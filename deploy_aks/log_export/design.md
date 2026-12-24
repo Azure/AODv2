@@ -24,7 +24,7 @@ node without warning about the old pod. If there is no replacement, the
 exporter names the terminating pod in the node's skip message. If a replacement is
 present but not running, it reports the replacement's phase instead.
 An incomplete export does not wait for a replacement or retry a failed copy.
-Retry the same UTC window into a new local folder once the replacement is
+Retry with the same options and a new local folder once the replacement is
 running on the same node. It can read any bundles still retained there, but
 it can't recover diagnostics that were never collected while AOD was down.
 
@@ -37,12 +37,12 @@ only the matching archives before moving to the next node.
 
 ```mermaid
 flowchart TD
-    Start["Read the requested nodes and validate the UTC window"]
+    Start["Read the requested nodes and validate the optional UTC window"]
     Candidates["In the selected namespace, get the aodv2 DaemonSet and list all pods<br/>labeled app.kubernetes.io/name=aodv2. These pods are the candidates."]
     Find["For each candidate on a selected node: check that the DaemonSet owns it.<br/>Note terminating pods only to explain a missing replacement."]
     Prepare["Report skipped nodes. If any collector is usable, create a new local output folder."]
     List["For each usable collector: list archive filenames and byte sizes"]
-    Select["For each listed filename on this node: keep the bundle<br/>if its detection time falls in the UTC window"]
+    Select["Keep completed AOD bundles on this node.<br/>Filter by detection time only if a UTC window was supplied."]
     Copy["For each matching archive: copy it to this node's local folder.<br/>Verify size, compression, and tar contents before renaming it."]
     Report["After each node: report the archive count, no logs available, or an error"]
     Done["After all nodes: exit with success or incomplete export"]

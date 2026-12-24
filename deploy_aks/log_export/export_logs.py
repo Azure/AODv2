@@ -187,8 +187,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--context", help="kubeconfig context (default: kubectl's current context)")
     parser.add_argument("--namespace", default="aod-system")
-    parser.add_argument("--start", required=True, type=parse_utc_ns, help="inclusive UTC time")
-    parser.add_argument("--end", required=True, type=parse_utc_ns, help="exclusive UTC time")
+    parser.add_argument("--start", default=0, type=parse_utc_ns, help="inclusive UTC time (default: Unix epoch)")
+    parser.add_argument("--end", default=float("inf"), type=parse_utc_ns, help="exclusive UTC time (default: no upper bound)")
     parser.add_argument("--nodes", "--node", metavar="NODE", nargs="+", action="extend",
                         help="limit export to the named Kubernetes nodes (default: all)")
     parser.add_argument("--output", required=True, type=Path, help="new local directory")
