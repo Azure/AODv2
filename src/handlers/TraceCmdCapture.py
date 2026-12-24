@@ -9,6 +9,7 @@ import asyncio
 import logging
 import os
 import shutil
+import threading
 
 from base.LongCapture import LongCapture, _STOP_GRACE_SEC
 
@@ -55,6 +56,16 @@ class TraceCmdCapture(LongCapture):
     def build_argv(self, output_path: str) -> list[str]:
         # Unused by our overridden _spawn
         return [_bin(), "start", *self.user_args]
+
+    async def run(self, stop_event: threading.Event) -> None:
+        logger.warning(
+            "Starting trace-cmd for %s resets the host's shared kernel tracer "
+            "and can disrupt other tracing sessions. An unexpected exit can "
+            "leave tracing enabled. Even a clean stop may leave the per-CPU "
+            "buffer size changed.",
+            self.protocol.value,
+        )
+        await super().run(stop_event)
 
     async def _spawn(self, live_path: str) -> bool:
         # Clear any leftover trace state from a prior aborted run, then enable.

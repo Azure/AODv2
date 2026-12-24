@@ -19,7 +19,8 @@ anomalies:
         syslogs:
         # Choose at most ONE recorder for NFS, shared by all three triggers.
         # tcpdump: ["-s", "96", "-C", "2", "-W", "8"]
-        # trace-cmd resets the shared node tracer; coordinate with its other users.
+        # Keep trace-cmd disabled on AKS. Pod termination can leave kernel
+        # tracing active or the node's trace buffer size changed.
         # trace-cmd: ["-e", "nfs4:nfs4_xdr_status", "-b", "128"]
     error:
       tool: nfsiosnoop

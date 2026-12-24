@@ -703,6 +703,9 @@ class TestE2eSharedTraceCmdCapture(unittest.TestCase):
         (cap_inst,) = self.collector.captures.values()
         self.assertIsInstance(cap_inst, TraceCmdCapture)
 
+        logs = self.enterContext(
+            self.assertLogs("handlers.TraceCmdCapture", level="WARNING")
+        )
         t = threading.Thread(
             target=self.collector.run, name="lc-e2e-trace", daemon=True
         )
@@ -746,6 +749,10 @@ class TestE2eSharedTraceCmdCapture(unittest.TestCase):
 
         # The shared capture object survived the whole run.
         self.assertIs(self.collector.captures[Protocol.NFS], cap_inst)
+        self.assertEqual(len(logs.output), 1)
+        self.assertIn("shared kernel tracer", logs.output[0])
+        self.assertIn("tracing enabled", logs.output[0])
+        self.assertIn("buffer size", logs.output[0])
 
 
 class TestLongCaptureSpawnDisable(unittest.TestCase):

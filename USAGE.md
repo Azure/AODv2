@@ -249,6 +249,14 @@ Anomalies are keyed by **protocol** (`smb`, `nfs`) and then by **anomaly type**
 (`latency`, `error`, `sockconn`). Each entry names the source tool, its
 detection thresholds, and the diagnostic actions to run when it fires.
 
+> **Known limitation: `trace-cmd` on VMs and AKS.** AOD logs a warning once
+> when the recorder starts, before resetting the host's shared kernel tracer.
+> This reset can disrupt other tracing sessions. An unexpected
+> exit can leave events enabled, and even a graceful stop may leave the
+> per-CPU buffer size changed. To avoid changing host tracing, omit `trace-cmd`
+> from every `actions` block. The [VM configuration](config/config.yaml)
+> enables it for both NFS latency and error triggers.
+
 ```yaml
 anomalies:
   smb:

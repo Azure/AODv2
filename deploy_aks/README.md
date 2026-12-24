@@ -31,18 +31,17 @@ export. The AKS config also enables socket-change detection and lists the
 quick actions explicitly for each trigger. Node mount snapshots require an AOD
 build that honors `mounts_path`. The config sets it to `/reference/node-mounts`,
 where the DaemonSet mounts the node's `/proc/1/mounts` read-only. Builds that
-read only `/proc/mounts` capture the pod's mount table. Long recordings are off initially. Uncomment
-**one** recorder under `latency.actions`; AOD shares it across the NFS triggers:
+read only `/proc/mounts` capture the pod's mount table. Long recordings are
+off by default. For packet capture, uncomment `tcpdump` under `latency.actions`;
+AOD shares one recorder across the NFS triggers.
 
 | Selection | Node effect |
 |---|---|
 | `tcpdump` | Rotating packet files, NFS port 2049, on the node network. Keep both `-C` and `-W`; `-s` limits bytes per packet but does not guarantee payload redaction. |
-| `trace-cmd` | Records the configured kernel events into per-CPU buffers. AOD starts, stops, extracts and **resets the node's default tracer**. Coordinate exclusive use first. Tracefs is writable in the shipped DaemonSet even when the recorder is off. |
+| `trace-cmd` | **Keep disabled on AKS.** AOD resets the node's shared tracer, which can disrupt other tracing sessions. Unexpected termination can leave events enabled, and even a graceful stop may leave the per-CPU buffer size changed. |
 
-These are alternatives, not additive: AOD builds one recorder per protocol.
-Neither switch disables the NFS eBPF detectors. If `trace-cmd` exhausts its
-startup attempts before the configured events exist, restart the collector on
-that node after NFS is active; loader retry is separate from recorder retry.
+NFS eBPF detection and quick diagnostics work without either recorder.
+The DaemonSet still mounts tracefs writable even when `trace-cmd` is off.
 
 ## Retrieve an incident (no upload)
 

@@ -4,6 +4,12 @@ You deploy the DaemonSet; Kubernetes runs one AOD collector pod on each eligible
 Linux/amd64 node. AOD starts automatically inside each pod. There is no separate
 command to start AOD and no need to SSH into the nodes.
 
+> **Known limitation: keep `trace-cmd` disabled on AKS.** It changes the
+> node's shared kernel tracer. Unexpected collector termination can leave
+> tracing active after the pod is gone. Even a graceful shutdown may leave
+> the trace buffer size changed. NFS anomaly detection, quick diagnostics
+> and optional `tcpdump` packet capture do not require `trace-cmd`.
+
 **Before you start:** Get the `deployment/` folder from your AOD maintainer.
 It contains [kustomization.yaml](kustomization.yaml),
 [daemonset.yaml](daemonset.yaml), and [config.yaml](config.yaml). No repo
