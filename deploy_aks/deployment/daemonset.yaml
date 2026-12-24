@@ -30,7 +30,7 @@ spec:
             - {name: AOD_LOG_STDERR, value: "1"}
           resources:
             requests: {cpu: 100m, memory: 128Mi}
-            limits: {memory: 512Mi}
+            limits: {cpu: 250m, memory: 512Mi}
           volumeMounts:
             - {name: config, mountPath: /etc/aodv2, readOnly: true}
             - {name: output, mountPath: /var/lib/aod}

@@ -68,7 +68,7 @@ The default DaemonSet rollout replaces one collector at a time without a surge. 
 | 28-29 | `AOD_CONFIG=/etc/aodv2/config.yaml` | Tells AOD to read the config file mounted from the generated ConfigMap. |
 | 30 | `AOD_LOG_STDERR=1` | Makes AOD status visible in `kubectl logs`. It does not disable sending warnings and errors to `/dev/log`. |
 | 31-32 | `resources.requests`: `100m` CPU, `128Mi` memory | Kubernetes schedules for a request of one tenth of a CPU and 128 MiB of memory. These aren't usage measurements or upper bounds. |
-| 33 | `resources.limits.memory: 512Mi` | Sets the container's memory cap; exceeding it can cause an out-of-memory kill. This manifest sets no CPU limit. |
+| 33 | `resources.limits`: `250m` CPU, `512Mi` memory | The collector and its tools share a quarter of one CPU per quota period, from startup through shutdown. CPU throttling can delay collection; exceeding the memory cap can cause an out-of-memory kill. |
 
 ### Volumes: read each pair of lines together
 

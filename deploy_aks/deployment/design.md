@@ -89,7 +89,8 @@ require cluster DNS or the default Kubernetes API token.
 
 | Setting | Necessary? | Why or when to change it |
 |---|---|---|
-| `resources.requests.cpu: 100m` | Tunable | The scheduler accounts for 0.1 CPU per node. This also affects CPU share under contention, not maximum usage. No CPU limit is set here. |
+| `resources.requests.cpu: 100m` | Tunable | The scheduler accounts for 0.1 CPU per node. This also affects CPU share under contention, not maximum usage. |
+| `resources.limits.cpu: 250m` | Tunable safeguard | Caps the collector and its tools at a quarter of one CPU per quota period to protect application workloads. Throttling can delay startup and archive creation. |
 | `resources.requests.memory: 128Mi` | Tunable | Scheduling estimate, not a cap. Removing it while keeping the limit can make Kubernetes use the limit as the request. |
 | `resources.limits.memory: 512Mi` | Tunable safeguard | Bounds container memory. Exceeding it can cause an OOM kill and interrupt collection. It does not limit node disk usage. |
 
@@ -112,8 +113,9 @@ non-privileged profiles used `RuntimeDefault` seccomp.
 
 Both failures occurred **before** probe attachment. This comparison does not
 establish the minimum permissions for eBPF. Admission policies warned about
-privilege, root, host networking, capabilities and the missing CPU limit;
-clusters enforcing those policies may reject the pod.
+privilege, root, host networking and capabilities. The test also drew a
+warning for omitting a CPU limit; the DaemonSet now sets one. Clusters
+enforcing the other policies may still reject the pod.
 
 | Privileged collector | CPU mean / highest 1 s sample | Memory working set mean / highest sample |
 |---|---|---|
