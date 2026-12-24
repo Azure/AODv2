@@ -333,12 +333,21 @@ without a live kernel and should be run after any event-layout change.
 
 ### Build the eBPF binaries
 
+From the repository root, sync the submodule URL for existing checkouts and
+fetch the revision pinned by this branch:
+
 ```bash
+git submodule sync -- monitoring_tools
+git submodule update --init -- monitoring_tools
 make build          # compiles monitoring_tools/ eBPF + userspace tools
 make install-bins   # copies built binaries into src/bin/
 ```
 
 Requires `clang`, `bpftool`, `libbpf`, and BTF (`/sys/kernel/btf/vmlinux`).
+
+The `642fdef` pin provides `nfsslower` and `nfsiosnoop` for the
+[AKS NFS profile](../deploy_aks/deployment/config.yaml). It does **not** support
+`iosnoop --aod` for the generic I/O rule in the [default configuration](../config/config.yaml).
 
 ### Run the Python test suite
 
