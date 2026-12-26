@@ -16,7 +16,7 @@ ExclusiveArch:  x86_64
 BuildRequires:  systemd-rpm-macros, make, clang, bpftool, libbpf-devel
 Requires:       (python3 >= 3.11 or python3.11)
 Requires:       systemd
-Requires:       python3-numpy, python3-pyyaml, python3-zstandard
+Requires:       python3-numpy, python3dist(pyyaml), python3-zstandard
 Recommends:     trace-cmd
 Recommends:     tcpdump
 
