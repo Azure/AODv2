@@ -1,3 +1,9 @@
+aodv2 (0.1.0-2) unstable; urgency=medium
+
+  * Declare shared library dependencies for the native tools and ring buffer shim.
+
+ -- Sreyas Lakkimsetti <slakkimsetti@users.noreply.github.com>  Sat, 26 Dec 2026 18:59:52 +0000
+
 aodv2 (0.1.0-1) unstable; urgency=low
 
   * Initial Debian packaging mirroring packages/rpm/aodv2.spec:
