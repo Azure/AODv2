@@ -1,0 +1,51 @@
+# Manual, unsigned development builds only.
+trigger: none
+pr: none
+
+pool:
+  vmImage: ubuntu-24.04
+
+stages:
+  - stage: BuildPackages
+    jobs:
+      - job: UbuntuDeb
+        steps:
+          - checkout: self
+            clean: true
+            submodules: true
+          - bash: |
+              set -euo pipefail
+              sudo apt-get update
+              sudo apt-get install -y --no-install-recommends \
+                build-essential clang debhelper dpkg-dev libbpf-dev libelf-dev \
+                linux-tools-generic python3 zlib1g-dev
+              bpftool=$(find /usr/lib -path '/usr/lib/linux-tools-*/bpftool' -executable | sort -V | tail -n 1)
+              make deb BPFTOOL="${bpftool:?bpftool not found}"
+              cd debs
+              dpkg-deb --info *.deb
+              dpkg-deb --contents *.deb
+              sha256sum *.deb > sha256sums.txt
+            displayName: Build and inspect the DEB
+          - publish: $(Build.SourcesDirectory)/debs
+            artifact: ubuntu-24.04-amd64-deb
+
+      - job: AzureLinuxRpm
+        steps:
+          - checkout: self
+            clean: true
+            submodules: true
+          - bash: |
+              set -euo pipefail
+              docker run --rm -v "$PWD:/src" -w /src mcr.microsoft.com/azurelinux/base/python:3.12 \
+                bash -ec '
+                  tdnf -y --repoid=azurelinux-official-base install rpm-build make gcc glibc-devel \
+                    clang bpftool libbpf-devel elfutils-libelf-devel zlib-devel \
+                    systemd-rpm-macros tar gzip findutils binutils
+                  make rpm LIBS="-lbpf -lz -lelf -lrt"
+                  cd rpms
+                  rpm -qpi *.rpm
+                  sha256sum *.rpm > sha256sums.txt
+                '
+            displayName: Build the Azure Linux RPM
+          - publish: $(Build.SourcesDirectory)/rpms
+            artifact: azurelinux-3-x86_64-rpm
