@@ -6,7 +6,7 @@
 | Before deployment | [kustomization.yaml](deployment/kustomization.yaml) | Renders the DaemonSet and its configuration, substituting the image the nodes should pull. |
 | After deployment | [daemonset.yaml](deployment/daemonset.yaml) | Tells Kubernetes which nodes need a collector pod and which node resources each pod can use. |
 | Each time a collector starts | [entrypoint.sh](image/entrypoint.sh) | Mounts the pod's private BPF filesystem and always boots systemd with AOD stopped. |
-| Start or stop | [aod_manager.sh](deployment/aod_manager.sh) | Runs on the workstation. Saves changes in `aodv2-state` and applies them in the selected collectors. |
+| Start, stop or inspect | [aod_manager.sh](deployment/aod_manager.sh) | Runs on the workstation. Saves changes in `aodv2-state` and applies them in the selected collectors. |
 | Startup, readiness and service changes | [collector_state.sh](deployment/collector_state.sh) | Mounted by the deployment. Reads the node override, then the default, falling back to idle. |
 
 For the reasons behind the design, see the [design doc](design.md); for commands to deploy it, see the [operations guide](deployment/README.md).
@@ -208,7 +208,7 @@ next check passes if the service is still inactive.
 ## 6. [aod_manager.sh](deployment/aod_manager.sh): on the operator's machine
 
 From `deployment/`, consider `bash aod_manager.sh stop "$CTX" "$NS" --node node-2`.
-Here `node-2` stands for a real name from the `NODE` column of `kubectl get pods -o wide`.
+Here `node-2` stands for a real name from the `NODE` column of `status`.
 Only the command sent through `kubectl exec` runs inside the collector.
 
 ### Parse the command and define helpers
@@ -220,42 +220,44 @@ Only the command sent through `kubectl exec` runs inside the collector.
 | 9-13 | `case $#` accepts three arguments, or five if the fourth is `--node` and the fifth is nonempty. Otherwise call `usage`. |
 | 14-17 | `$1` is the action, `$2` the required context, `$3` the required namespace. `${5:-}` gives an empty node name for cluster-wide commands. |
 | 18-21 | Reject `default` and malformed node names. This checks syntax, not whether a node exists. |
-| 23-27 | Translate `start` to `running` and `stop` to `idle`. Other actions print usage. |
-| 29-31 | `run_kubectl` always supplies the chosen context and namespace. `"$@"` forwards the remaining arguments without joining them into one string. |
-| 33-36 | `save_state` builds a JSON patch in a local variable. `jq -c` emits compact JSON; `--arg` passes the node and state as strings. |
-| 37 | No node: build **only** `{"default": "running"}` or `{"default": "idle"}`. Replacing the data with this object clears every override, even if the default is unchanged. |
-| 38 | Named node: merge the idle fallback, existing data and the new node entry, in that order. The rightmost value wins. Other overrides survive. |
-| 39 | Name that result `$settings` inside `jq`. This is not a shell assignment. |
-| 40 | First patch operation: test that the server's `resourceVersion` still matches the version we read. A conflicting edit rejects the patch. |
-| 41 | Second operation: add or replace the whole `/data` object with the result from lines 37-39. |
-| 42 | `<<< "$config"` supplies the current ConfigMap JSON to `jq`. Return on failure rather than submitting an invalid patch. |
-| 43-44 | Send the patch to the live `aodv2-state` ConfigMap and return the updated JSON on stdout. This does not edit `state.yaml`. |
-| 46-49 | `get_collectors` lists matching pods and passes the owner UID, node filter and saved settings to `jq`. |
-| 50-52 | Skip terminating and unscheduled pods. Require the DaemonSet's controller UID and, if specified, the requested node name. |
-| 53-54 | Group by node and reject duplicates rather than running commands against an ambiguous collector. |
-| 55-58 | Emit one tab-separated row per node: node, pod, desired state and pod phase. `//` falls back to the default when the override is absent. |
-| 60-61 | Define `apply_state`. Its own `$1` and `$2` are the node and pod names supplied by the loop below. |
-| 62 | `kubectl exec` targets the `collector` container. After `--` comes the command to run there. For this example, the script receives `apply idle`. |
-| 63-68 | Print the verified result on success. Otherwise print a per-node error to stderr and return 1 so the caller can report partial failure. |
+| 23-28 | Translate `start` to `running` and `stop` to `idle`. `status` needs no new state. Other actions print usage. |
+| 30-32 | `run_kubectl` always supplies the chosen context and namespace. `"$@"` forwards the remaining arguments without joining them into one string. |
+| 34-37 | `save_state` builds a JSON patch in a local variable. `jq -c` emits compact JSON; `--arg` passes the node and state as strings. |
+| 38 | No node: build **only** `{"default": "running"}` or `{"default": "idle"}`. Replacing the data with this object clears every override, even if the default is unchanged. |
+| 39 | Named node: merge the idle fallback, existing data and the new node entry, in that order. The rightmost value wins. Other overrides survive. |
+| 40 | Name that result `$settings` inside `jq`. This is not a shell assignment. |
+| 41 | First patch operation: test that the server's `resourceVersion` still matches the version we read. A conflicting edit rejects the patch. |
+| 42 | Second operation: add or replace the whole `/data` object with the result from lines 38-40. |
+| 43 | `<<< "$config"` supplies the current ConfigMap JSON to `jq`. Return on failure rather than submitting an invalid patch. |
+| 44-45 | Send the patch to the live `aodv2-state` ConfigMap and return the updated JSON on stdout. This does not edit `state.yaml`. |
+| 47-50 | `get_collectors` lists matching pods and passes the owner UID, node filter and saved settings to `jq`. |
+| 51-53 | Skip terminating and unscheduled pods. Require the DaemonSet's controller UID and, if specified, the requested node name. |
+| 54-55 | Group by node and reject duplicates rather than running commands against an ambiguous collector. |
+| 56-59 | Emit one tab-separated row per node: node, pod, desired state, pod phase and collector readiness. `//` falls back to the default when the override is absent. |
+| 61-62 | Define `apply_state`. Its own `$1` and `$2` are the node and pod names supplied by the loop below. |
+| 63 | `kubectl exec` targets the `collector` container. After `--` comes the command to run there. For this example, the script receives `apply idle`. |
+| 64-69 | Print the verified result on success. Otherwise print a per-node error to stderr and return 1 so the caller can report partial failure. |
 
 ### Execute the request
 
 | Lines | Meaning |
 |---|---|
-| 70-72 | Fetch the DaemonSet, extract its unique ID and read the live state ConfigMap. `jq -er` returns raw text and fails on a missing or null ID. |
-| 73-74 | Call `save_state` **before** discovering pods. `Saved` means Kubernetes accepted the setting, not that a service has changed yet. |
-| 75-77 | Build effective settings with the `idle` fallback, then call `get_collectors`. |
-| 78-82 | If the named node has no collector, report what its next collector will do and exit 1. Any saved request remains in Kubernetes. |
-| 83-86 | If no collectors are found for a global request, report the settings and exit 1. |
-| 88-90 | Start with a success flag and an empty list of background job IDs. |
-| 91-98 | For a global operation, compare the number of discovered collectors with the DaemonSet's desired count. Record a mismatch but still try reachable collectors. |
-| 100 | Read one row at a time. |
-| 101-105 | Skip pods outside the `Running` phase and flag the incomplete operation. Saved state still applies on the next startup. |
-| 106-108 | `&` runs each `apply_state` call in parallel on the workstation. `$!` is its local job PID. `<<< "$pods"` supplies the rows to the loop. |
-| 110-112 | Wait for every job. A failure sets `failed=1` without cancelling other nodes' operations. |
-| 114-117 | Read the ConfigMap again. Compare all settings for a global command, or just the requested override for a named node. `jq -e` turns the comparison into an exit status. |
-| 118-120 | Report a conflicting change and exit 1. Already applied changes are not rolled back. |
-| 121 | Return 0 if all required operations succeeded or 1 if any failed. |
+| 71-73 | Fetch the DaemonSet, extract its unique ID and read the live state ConfigMap. `jq -er` returns raw text and fails on a missing or null ID. |
+| 74-77 | For `start` or `stop`, call `save_state` **before** discovering pods. `Saved` means Kubernetes accepted the setting, not that a service has changed yet. |
+| 78-80 | Build effective settings with the `idle` fallback, then call `get_collectors`. |
+| 81-85 | If the named node has no collector, report what its next collector will do and exit 1. Any saved request remains in Kubernetes. |
+| 86-89 | If no collectors are found for a global request, report the settings and exit 1. |
+| 91-99 | `status` sizes the node and pod columns to fit both the headings and the longest names. |
+| 100-107 | Print the headings and rows with the same format. `status` neither patches the map nor runs `systemctl`. Readiness can lag a state update. |
+| 109-111 | Start with a success flag and an empty list of background job IDs. |
+| 112-119 | For a global operation, compare the number of discovered collectors with the DaemonSet's desired count. Record a mismatch but still try reachable collectors. |
+| 121 | Read one row at a time. `_` discards readiness: an unready but Running pod may be exactly the one we need to fix. |
+| 122-126 | Skip pods outside the `Running` phase and flag the incomplete operation. Saved state still applies on the next startup. |
+| 127-129 | `&` runs each `apply_state` call in parallel on the workstation. `$!` is its local job PID. `<<< "$pods"` supplies the rows to the loop. |
+| 131-133 | Wait for every job. A failure sets `failed=1` without cancelling other nodes' operations. |
+| 135-138 | Read the ConfigMap again. Compare all settings for a global command, or just the requested override for a named node. `jq -e` turns the comparison into an exit status. |
+| 139-141 | Report a conflicting change and exit 1. Already applied changes are not rolled back. |
+| 142 | Return 0 if all required operations succeeded or 1 if any failed. |
 
 In the example, the manager saves `node-2: idle` and stops only that collector.
 If its pod is replaced, the new hook sees the override and leaves AOD stopped.

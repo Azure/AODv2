@@ -45,6 +45,27 @@ the service in a different state from the saved request.
 bash aod_manager.sh start "$CTX" "$NS"
 ```
 
+**Check status:**
+
+```bash
+bash aod_manager.sh status "$CTX" "$NS"
+```
+
+```text
+NODE    POD          AOD_TARGET  POD_PHASE  COLLECTOR_READINESS
+node-1  aodv2-abcde  running     Running    Ready
+node-2  aodv2-fghij  idle        Running    Ready
+```
+
+- `NODE` and `POD` identify the AKS node and its collector pod.
+- `AOD_TARGET` is the saved request for that node: `idle` keeps AOD stopped;
+  `running` requests monitoring. It is not a live service check.
+- `POD_PHASE` is the Kubernetes pod phase. The pod stays `Running` when AOD stops.
+- `COLLECTOR_READINESS` is Kubernetes' last reported `Ready` or `NotReady` status
+  for the collector container. The probe expects AOD to be stopped for `idle`
+  and active for `running`, so both rows above are healthy. Readiness can lag
+  a start or stop. [Check for detections](detect_anomalies.md) separately.
+
 > [!WARNING]
 > **Use the manager to keep AOD stopped.** A direct `systemctl stop aodv2`
 > is temporary. If the saved state is `running`, AOD starts again on restart
@@ -58,7 +79,8 @@ bash aod_manager.sh stop "$CTX" "$NS"
 
 ### Find and control one node
 
-Find your application pod below and copy **NODE** from its row:
+Copy **NODE** from `status`, or find your application pod below and copy
+**NODE** from its row:
 
 ```sh
 kubectl --context "$CTX" -n YOUR_WORKLOAD_NAMESPACE get pods -o wide
@@ -76,8 +98,7 @@ check the spelling: the request was saved but not verified.
 
 ## Inspect or export diagnostics
 
-To request a snapshot while AOD is running, use the collector name from
-`kubectl --context "$CTX" -n "$NS" get pods -o wide`:
+To request a snapshot while AOD is running, copy **POD** from `status`:
 
 ```sh
 POD="PASTE_COLLECTOR_POD_NAME_HERE"

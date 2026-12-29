@@ -2,7 +2,7 @@
 set -euo pipefail
 
 usage() {
-    echo "Usage: bash aod_manager.sh start|stop CONTEXT NAMESPACE [--node NAME]" >&2
+    echo "Usage: bash aod_manager.sh start|stop|status CONTEXT NAMESPACE [--node NAME]" >&2
     exit 2
 }
 
@@ -23,6 +23,7 @@ fi
 case "$action" in
     start)  requested_state=running ;;
     stop)   requested_state=idle ;;
+    status) ;;
     *)      usage ;;
 esac
 
@@ -53,7 +54,7 @@ get_collectors() {
             | group_by(.spec.nodeName)[]
             | if length > 1 then error("Multiple collectors on " + .[0].spec.nodeName) else .[0] end
             | [.spec.nodeName, .metadata.name, $settings[.spec.nodeName] // $settings.default,
-               .status.phase]
+               .status.phase, any(.status.containerStatuses[]?; .name == "collector" and .ready)]
             | @tsv'
 }
 
@@ -70,8 +71,10 @@ apply_state() {
 daemonset=$(run_kubectl get ds/aodv2 -o json)
 owner=$(jq -er '.metadata.uid' <<< "$daemonset")
 config=$(run_kubectl get configmap/aodv2-state -o json)
-config=$(save_state)
-echo "Saved ${node:-all nodes}: $requested_state"
+if [[ $action != status ]]; then
+    config=$(save_state)
+    echo "Saved ${node:-all nodes}: $requested_state"
+fi
 settings=$(jq -c '{default:"idle"} + .data' <<< "$config")
 
 pods=$(get_collectors)
@@ -83,6 +86,24 @@ if [[ -z $pods && -n $node ]]; then
 elif [[ -z $pods ]]; then
     echo "No collector pods. Saved state for future pods: $settings" >&2
     exit 1
+fi
+
+if [[ $action == status ]]; then
+    echo "Saved state: $settings"
+    node_width=4
+    pod_width=3
+    while IFS=$'\t' read -r name pod _; do
+        (( ${#name} > node_width )) && node_width=${#name}
+        (( ${#pod} > pod_width )) && pod_width=${#pod}
+    done <<< "$pods"
+    row="%-${node_width}s  %-${pod_width}s  %-10s  %-9s  %s\n"
+    printf "$row" NODE POD AOD_TARGET POD_PHASE COLLECTOR_READINESS
+    while IFS=$'\t' read -r name pod desired phase ready; do
+        readiness=NotReady
+        [[ $ready == true ]] && readiness=Ready
+        printf "$row" "$name" "$pod" "$desired" "$phase" "$readiness"
+    done <<< "$pods"
+    exit 0
 fi
 
 # Apply in parallel so one slow node cannot delay the others.
@@ -97,7 +118,7 @@ if [[ -z $node ]]; then
     fi
 fi
 
-while read -r name pod desired phase; do
+while read -r name pod desired phase _; do
     if [[ $phase != Running ]]; then
         echo "$name ($pod): $phase, saved $desired for the next start" >&2
         failed=1
