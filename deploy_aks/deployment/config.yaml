@@ -42,8 +42,6 @@ anomalies:
         dmesg:
         syslogs:
 cleanup:
-  # The cleanup worker defaults to /var/log/aod, not the top-level output path.
-  aod_output_dir: /var/lib/aod
   cleanup_interval_sec: 60
   max_log_age_days: 2
   max_total_log_size_mb: 0.5
