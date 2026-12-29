@@ -24,6 +24,14 @@ is enabled.
    kubectl -n aod-system get pods -l app.kubernetes.io/name=aodv2 -o wide
    ```
 
+   A fresh deployment is idle. Start the collectors before generating traffic:
+
+   ```sh
+   CTX=$(kubectl config current-context)
+   bash deploy_aks/deployment/aod_manager.sh start "$CTX" aod-system
+   bash deploy_aks/deployment/aod_manager.sh status "$CTX" aod-system
+   ```
+
 2. Make two copies of [workload.yaml](workload.yaml), one per node. Set the
    names to `aod-test-writer-a` / `aod-test-writer-b`, substitute each node's
    `kubernetes.io/hostname` label and the test claim, and apply them in its
