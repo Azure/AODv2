@@ -7,7 +7,7 @@
 | After deployment | [daemonset.yaml](deployment/daemonset.yaml) | Tells Kubernetes which nodes need a collector pod and which node resources each pod can use. |
 | Each time a collector starts | [entrypoint.sh](image/entrypoint.sh) | Mounts the pod's private BPF filesystem and always boots systemd with AOD stopped. |
 | Start or stop | [aod_manager.sh](deployment/aod_manager.sh) | Runs on the workstation. Saves changes in `aodv2-state` and applies them in the selected collectors. |
-| Startup and service changes | [collector_state.sh](deployment/collector_state.sh) | Mounted by the deployment. Reads the node override, then the default, falling back to idle. |
+| Startup, readiness and service changes | [collector_state.sh](deployment/collector_state.sh) | Mounted by the deployment. Reads the node override, then the default, falling back to idle. |
 
 For the reasons behind the design, see the [design doc](design.md); for commands to deploy it, see the [operations guide](deployment/README.md).
 
@@ -83,27 +83,34 @@ The default DaemonSet rollout replaces one collector at a time without a surge. 
 | 35-36 | `resources.requests`: `100m` CPU, `128Mi` memory | Kubernetes schedules for a request of one tenth of a CPU and 128 MiB of memory. These aren't usage measurements or upper bounds. |
 | 37 | `resources.limits`: `250m` CPU, `512Mi` memory | The collector and its tools share a quarter of one CPU per quota period, from startup through shutdown. CPU throttling can delay collection; exceeding the memory cap can cause an out-of-memory kill. |
 | 38-41 | `lifecycle.postStart` | Kubelet runs `collector_state.sh startup` alongside the entrypoint. It waits up to 30 seconds for systemd, then starts or stops AOD according to the [saved state](deployment/design.md#how-collectors-apply-saved-state). A failed hook causes a container restart. |
+| 42 | `readinessProbe` | Reports whether systemd is healthy and AOD matches the mounted request. It never starts, stops or restarts the service. |
+| 43 | `initialDelaySeconds: 0` | No extra wait before the first check. The startup hook handles waiting for systemd. |
+| 44 | `periodSeconds: 10` | Schedule a check every ten seconds. Kubernetes may check more often while the pod is unready. |
+| 45 | `timeoutSeconds: 5` | Allow five seconds for **one** check. A timeout counts as a failure; it does not end future checks. |
+| 46 | `failureThreshold: 3` | Mark a Ready collector unready after three consecutive failures. A single timeout does not do this. |
+| 47 | `successThreshold: 1` | One successful check is enough to become Ready again. |
+| 48-49 | `exec.command` | Run `/bin/sh /opt/aodv2/lifecycle/collector_state.sh check` inside the container. Exit code zero means success. |
 
 ### Volumes: read each pair of lines together
 
-`volumes` (line 58) defines **where something comes from**. `volumeMounts` (line 42) defines **where the container sees it**. The `name` connects the two. A `hostPath` is on this particular node; an `emptyDir` starts empty for this pod and is discarded when the pod is removed.
+`volumes` (line 66) defines **where something comes from**. `volumeMounts` (line 50) defines **where the container sees it**. The `name` connects the two. A `hostPath` is on this particular node; an `emptyDir` starts empty for this pod and is discarded when the pod is removed.
 
 | Mount / source lines | Volume | Source → path in container | Why it is there |
 |---|---|---|---|
-| 43 / 59 | `config` | Generated ConfigMap → `/etc/aodv2` (read-only) | The `config.yaml` key appears as the file named by `AOD_CONFIG`. |
-| 44 / 60 | `state` | Stable ConfigMap → `/etc/aodv2-state` (read-only) | The `default` and node-name keys appear as files that kubelet updates in place. |
-| 45 / 61 | `lifecycle` | Immutable ConfigMap → `/opt/aodv2/lifecycle` (read-only) | The hook and manager use the same script. |
-| 46 / 62 | `output` | Node `/var/lib/aod` → same path (writable) | `DirectoryOrCreate` lets Kubernetes create the directory if absent. Bundles stay on that node when the pod is replaced. |
-| 47 / 63 | `tmp` | `emptyDir` → `/tmp` (writable) | Gives tools scratch space even though the container root is read-only. |
-| 48 / 64 | `pins` | Separate `emptyDir` → `/sys/fs/bpf` | Mount propagation defaults to `None`, keeping the entrypoint's BPF mount private. The ring-buffer **data** is in kernel RAM, not in this directory. |
-| 49 / 65 | `btf` | Node `/sys/kernel/btf` → same path (read-only) | Exposes kernel type information used by the loaders to interpret kernel data and select tracing hooks. |
-| 50-51 / 66 | `tracing` | Node `/sys/kernel/tracing` → same path (writable) | Exposes trace events. Optional `trace-cmd` recording needs to start, stop and reset the **node's** tracer, not a private pod tracer. |
-| 52 / 67 | `syslog` | Node `/dev/log` → same path (read-only mount) | `type: Socket` requires an existing Unix socket. AOD can still **send** warnings through the socket; this is not a log file. |
-| 53 / 68 | `logs` | Node `/var/log` → same path (read-only) | Reads node logs such as `/var/log/syslog` into diagnostics; also exposes persistent journal files if present. |
-| 54 / 69 | `runtime` | Memory-backed `emptyDir` → `/run` | Private writable space for systemd and the log pipe. |
-| 55 / 70 | `run-logs` | Node `/run/log` → same path (read-only) | Lets `journalctl` read runtime journal files on nodes that use them. |
-| 56 / 71 | `machine-id` | Node `/etc/machine-id` → same file (read-only) | Gives `journalctl` the node's machine identity when reading its journals. |
-| 57 / 72 | `node-mounts` | Node `/proc/1/mounts` → `/reference/node-mounts` (read-only) | Lets AOD snapshot the **node's** mounts rather than the pod's. It exposes the mount list, not the contents of any NFS share. |
+| 51 / 67 | `config` | Generated ConfigMap → `/etc/aodv2` (read-only) | The `config.yaml` key appears as the file named by `AOD_CONFIG`. |
+| 52 / 68 | `state` | Stable ConfigMap → `/etc/aodv2-state` (read-only) | The `default` and node-name keys appear as files that kubelet updates in place. |
+| 53 / 69 | `lifecycle` | Immutable ConfigMap → `/opt/aodv2/lifecycle` (read-only) | The hook, readiness probe and manager use the same script. |
+| 54 / 70 | `output` | Node `/var/lib/aod` → same path (writable) | `DirectoryOrCreate` lets Kubernetes create the directory if absent. Bundles stay on that node when the pod is replaced. |
+| 55 / 71 | `tmp` | `emptyDir` → `/tmp` (writable) | Gives tools scratch space even though the container root is read-only. |
+| 56 / 72 | `pins` | Separate `emptyDir` → `/sys/fs/bpf` | Mount propagation defaults to `None`, keeping the entrypoint's BPF mount private. The ring-buffer **data** is in kernel RAM, not in this directory. |
+| 57 / 73 | `btf` | Node `/sys/kernel/btf` → same path (read-only) | Exposes kernel type information used by the loaders to interpret kernel data and select tracing hooks. |
+| 58-59 / 74 | `tracing` | Node `/sys/kernel/tracing` → same path (writable) | Exposes trace events. Optional `trace-cmd` recording needs to start, stop and reset the **node's** tracer, not a private pod tracer. |
+| 60 / 75 | `syslog` | Node `/dev/log` → same path (read-only mount) | `type: Socket` requires an existing Unix socket. AOD can still **send** warnings through the socket; this is not a log file. |
+| 61 / 76 | `logs` | Node `/var/log` → same path (read-only) | Reads node logs such as `/var/log/syslog` into diagnostics; also exposes persistent journal files if present. |
+| 62 / 77 | `runtime` | Memory-backed `emptyDir` → `/run` | Private writable space for systemd and the log pipe. |
+| 63 / 78 | `run-logs` | Node `/run/log` → same path (read-only) | Lets `journalctl` read runtime journal files on nodes that use them. |
+| 64 / 79 | `machine-id` | Node `/etc/machine-id` → same file (read-only) | Gives `journalctl` the node's machine identity when reading its journals. |
+| 65 / 80 | `node-mounts` | Node `/proc/1/mounts` → `/reference/node-mounts` (read-only) | Lets AOD snapshot the **node's** mounts rather than the pod's. It exposes the mount list, not the contents of any NFS share. |
 
 For `hostPath`, `Directory`, `File` and `Socket` require an existing path of that type. If the check fails on a node, its collector cannot start. Only `output` uses `DirectoryOrCreate`.
 
@@ -160,6 +167,7 @@ operation. Only `apply` needs a second argument (`$2`).
 | Caller | Arguments | What it can change |
 |---|---|---|
 | Kubelet at container creation | `startup` | Wait for systemd, then start or stop AOD according to the mounted state. |
+| Kubelet readiness probe | `check` | Nothing. Report whether the service matches the mounted request. |
 | Manager via `kubectl exec` | `apply running` or `apply idle` | Start or stop AOD using the argument, without waiting for the volume to update. |
 
 ### Read the request
@@ -182,14 +190,20 @@ operation. Only `apply` needs a second argument (`$2`).
 | 25 | Select the operation. `${1:-}` lets a missing argument reach the error branch. |
 | 26-29 | `startup` waits for systemd and then reads the mounted request. |
 | 30-33 | `apply` takes the state from the manager's second argument. `:?` rejects a missing or empty value. The manager already saved the request; the local files may still show the previous state. |
-| 34-35 | Reject unknown operations. |
-| 37-41 | For `running`, choose `start` and expect systemd to report `active`. |
-| 42-45 | For `idle`, choose `stop` and expect `inactive`. |
-| 46-50 | Reject any other value before issuing a service command. |
-| 52 | Both `startup` and `apply` run the chosen `systemctl` action. |
-| 54 | Require a healthy systemd manager. |
-| 55 | Ask systemd for the actual `ActiveState` of `aodv2.service`. `--value` returns just the value. |
-| 56-59 | Report a mismatch on stderr and exit 1. Otherwise the caller sees success. |
+| 34-36 | `check` reads the mounted request. It never waits for the next ConfigMap update. |
+| 37-38 | Reject unknown operations. |
+| 40-44 | For `running`, choose `start` and expect systemd to report `active`. |
+| 45-48 | For `idle`, choose `stop` and expect `inactive`. |
+| 49-53 | Reject any other value before issuing a service command. |
+| 55-57 | Both `startup` and `apply` run the chosen `systemctl` action. Only `check` skips the action. |
+| 59 | All three paths reach this verification unless an earlier step failed. Require a healthy systemd manager. |
+| 60 | Ask systemd for the actual `ActiveState` of `aodv2.service`. `--value` returns just the value. |
+| 61-64 | Report a mismatch on stderr and exit 1. Otherwise the caller sees success: the hook can finish, the manager can report the service verified, or the readiness probe passes. |
+
+For example, `apply idle` stops AOD and verifies `inactive` even if the
+mounted file still says `running`. During that interval, `check` expects
+`active` and fails without restarting AOD. Once the file reads `idle`, the
+next check passes if the service is still inactive.
 
 ## 6. [aod_manager.sh](deployment/aod_manager.sh): on the operator's machine
 

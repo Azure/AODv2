@@ -31,7 +31,10 @@ case "${1:-}" in
         # The manager has saved this request, but the mounted files can still be stale.
         state=${2:?Expected running or idle}
         ;;
-    *) echo "Expected startup or apply" >&2; exit 1 ;;
+    check)
+        read_state
+        ;;
+    *) echo "Expected startup, check or apply" >&2; exit 1 ;;
 esac
 
 case "$state" in
@@ -49,7 +52,9 @@ case "$state" in
         ;;
 esac
 
-systemctl "$service_action" aodv2.service
+if [ "$1" != check ]; then
+    systemctl "$service_action" aodv2.service
+fi
 
 systemctl is-system-running --quiet
 actual_state=$(systemctl show aodv2.service -p ActiveState --value)

@@ -39,6 +39,14 @@ spec:
             postStart:
               exec:
                 command: [/bin/sh, /opt/aodv2/lifecycle/collector_state.sh, startup]
+          readinessProbe:
+            initialDelaySeconds: 0
+            periodSeconds: 10
+            timeoutSeconds: 5
+            failureThreshold: 3
+            successThreshold: 1
+            exec:
+              command: [/bin/sh, /opt/aodv2/lifecycle/collector_state.sh, check]
           volumeMounts:
             - {name: config, mountPath: /etc/aodv2, readOnly: true}
             - {name: state, mountPath: /etc/aodv2-state, readOnly: true}
