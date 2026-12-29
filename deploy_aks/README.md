@@ -6,17 +6,17 @@ customer shares, generate traffic or upload diagnostics. See the
 [AKS design and validation results](design.md).
 
 **Customers:** Follow the [AKS install quickstart](deployment/README.md)
-using the deployment folder supplied by your AOD maintainer. No repo clone is needed.
+using the `deployment/` folder supplied by your AOD maintainer. No repo clone is needed.
 
 ## Prepare the image (maintainer)
 
-Follow the [developer runbook](image/README.md) to prepare the native tools,
-build and publish the image, and share `REGISTRY/aodv2:latest`. The
+Follow the [developer runbook](image/README.md) to select an Ubuntu amd64 DEB,
+build and publish the image, and share `REGISTRY/aodv2:TAG`. The
 [image design](image/design.md) shows what gets packaged and checked.
 
 ## Install and configure (cluster administrator)
 
-Before sharing the deployment folder, set the image registry in
+Before sharing the deployment folder, set the image registry and tag in
 [kustomization.yaml](deployment/kustomization.yaml), confirm the target nodes in
 [daemonset.yaml](deployment/daemonset.yaml), and set retention in
 [config.yaml](deployment/config.yaml). Give the customer the prepared `deployment/`

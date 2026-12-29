@@ -86,7 +86,7 @@ other BPF maps, and the collector's own buffers and queues use additional RAM.
 | Node mount table | Host `/proc/1/mounts` mounted read-only at `/reference/node-mounts`; `mounts_path` in the AOD config selects this pod path | [Mount collection](../src/handlers/MountsQuickAction.py) reads a live node view **when an event fires**, including later kubelet mounts. Builds that hard-code `/proc/mounts` capture the pod's table instead. |
 | Node kernel journal, journal and syslog | `/var/log`, `/run/log`, `/etc/machine-id` read-only | Quick actions read node logs into diagnostic bundles. The kernel-log action uses `journalctl -k`; syslog file availability depends on the node image. |
 | Collector status | stderr and the node's `/dev/log` socket | `kubectl logs` shows stderr. The read-only socket mount also lets AOD send warnings and errors to node syslog. |
-| Optional kernel tracing | Host tracefs **writable**; trace-cmd in the image | [TraceCmdCapture](../src/handlers/TraceCmdCapture.py) changes shared tracing state, including reset. It is not private like the BPF pins. If prohibited, keep the recorder disabled and make the tracefs volume mount read-only. |
+| Kernel tracing | Host tracefs **writable**; `trace-cmd` installed in the Ubuntu collector | Keep [TraceCmdCapture](../src/handlers/TraceCmdCapture.py) disabled. It changes shared tracing state, including reset. It is not private like the BPF pins. |
 | Diagnostic data | Dedicated hostPath `/var/lib/aod`, restrictive creation umask | [LogCollector](../src/LogCollector.py) writes bundles; [SpaceWatcher](../src/SpaceWatcher.py) enforces age/size retention. Pod replacement is not node backup. |
 
 The root filesystem is read-only. The pod needs neither a Kubernetes API
@@ -99,8 +99,8 @@ or retrieve archives: node-wide logs and captures may include other workloads.
 ### Deployment and failure boundaries
 
 - **Image vs. config:** The [image](image/Dockerfile) contains the Python runtime,
-  loaders and native dependencies. The [base](deployment/kustomization.yaml) selects
-  `aodv2:latest`. Each collector resolves the tag at startup; publishing a new
+  loaders and native dependencies. Set the [image tag](deployment/kustomization.yaml)
+  to the published build. Each collector resolves the tag at startup; publishing a new
   build does not restart existing pods. The kubelet needs registry pull access.
   Thresholds, actions and retention live in the [config](deployment/config.yaml).
   Kustomize changes the ConfigMap name when its contents change, rolling the
@@ -126,15 +126,20 @@ Results from the three-node NFSv4.1 lab are scoped to the tested node image:
 | `tcpdump`, `trace-cmd` | Tested separately on all three nodes. Decoded captures contained port-2049 traffic in the operation window; decoded NFS trace events showed the failed lookup. |
 | `sockconn` | On node A, opening and closing one controlled connection produced the two expected deltas and two mount bundles. |
 | SpaceWatcher | On node A, the image's worker pruned the expired and oldest test files in an isolated directory; live retention settings were unchanged. |
-| Collector syslog delivery | The standalone probe passed on node A. All three collectors were Ready with the socket mount; a matching node-journal record, not readiness, is the delivery check on each node. |
+| Collector syslog delivery | In the three-node NFS rotation, each collector's 105 detection messages in `kubectl logs` also appeared in its node journal. This checks the `/dev/log` path, not whether every node writes a text syslog file. |
 
 **Before broader rollout:**
 
 - Complete the [pod-replacement check](../tests/aks/README.md): retrieve the
   same archives after replacing a collector on its node, then collect a fresh
-  event. Confirm syslog delivery on the remaining nodes, not just pod readiness.
+  event.
 - Measure application latency, collector resource use and node disk usage
   under representative load. The lab established functional coverage, not a
+- For `trace-cmd`, verify the node's tracer after termination as well as
+  during collection. In the lab, an interrupted startup left NFS and RPC
+  events enabled after pod deletion. A later graceful shutdown disabled
+  the events but left the per-CPU buffer size changed. Pod removal alone
+  does not guarantee restoration of shared tracing state.
   latency overhead or production memory limit.
 - Confirm registry approval, privileges, and kernel/logging support for the
   intended node pools. See the [operations guide](README.md) for installation,

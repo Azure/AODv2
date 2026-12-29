@@ -1,73 +1,58 @@
-# Build and publish the AKS collector image
+# Build the AKS collector image
 
-Use this runbook to publish the AOD collector and give the cluster
-administrator its `:latest` image reference. No AKS access is required.
-See the [image design](design.md) for what gets packaged and why.
+The [Dockerfile](Dockerfile) installs an existing AODv2 amd64 DEB on Ubuntu
+24.04. The launcher starts the packaged AOD application directly.
+The image build neither compiles the tools nor deploys to AKS. See the
+[image design](design.md) for runtime checks and required mounts.
 
-## 1. Prepare the inputs
+## Prepare the package
 
-Run the examples in one Bash session from the **AODv2 repository root**, not
-from this folder. Use a trusted checkout, an approved Azure Container
-Registry (ACR), and an Azure CLI login with permission to publish there.
-Run the blocks in order. If a command fails, fix the error before continuing.
+From the repository root, put the `ubuntu-24.04-amd64-deb` artifact from a
+trusted [package build](../../.github/aod-build.yaml) in `debs/`. Use exactly
+one `aodv2_*_amd64.deb` and its `sha256sums.txt`. The checksum checks integrity,
+not the publisher's identity. Use only trusted inputs: APT runs package scripts.
+
+Verify the downloaded artifact from the repository root:
 
 ```bash
-ACR=YOUR_ACR_NAME             # Azure resource name, not a URL
-REGISTRY=$(az acr show --name "$ACR" --query loginServer -o tsv)
-
-git ls-tree HEAD monitoring_tools
-file src/bin/{nfsslower,nfsiosnoop,libringbuf_shim.so}
+(cd debs && sha256sum -c sha256sums.txt)
 ```
 
-The three native files are **not tracked by Git**. `git ls-tree` shows the
-monitoring-tools commit this checkout expects. If the files
-are absent, obtain a matched set from a trusted Linux/amd64 build of that
-commit and place them in `src/bin/`. The [`install-bins` target](../../Makefile)
-is the repository's build-and-copy target for a prepared native build machine.
-Before proceeding, check that `file` reports x86-64 ELF binaries (two
-executables and one shared object). Architecture alone does not prove provenance.
+For a local `make deb` build, run `sha256sum -c debs/sha256sums.txt` instead:
+Make writes paths relative to the repository root. Stop if verification fails.
 
-## 2. Build and publish: choose **one** route
+## Build and push directly with ACR
 
-### A. ACR Build (no Docker on the developer machine)
-
-Run this from the repository root. ACR builds **and pushes** `aodv2:latest`;
-it does not deploy to AKS.
+Use Bash on Linux with an Azure CLI login authorized to build in your private
+Azure Container Registry. ACR Tasks supplies the builder; no Docker daemon,
+separate VM, Azure DevOps pipeline or running AKS cluster is needed.
 
 ```bash
-az acr build --registry "$ACR" --platform linux/amd64 \
-  --image aodv2:latest --file deploy_aks/image/Dockerfile .
+(
+  set -eu
+  ACR=YOUR_ACR_NAME
+  context=$(mktemp -d)
+  trap 'rm -rf "$context"' EXIT
+  cp --parents deploy_aks/image/{Dockerfile,Dockerfile.dockerignore,entrypoint.sh} \
+    debs/aodv2_*_amd64.deb "$context/"
+  az acr build --registry "$ACR" --platform linux/amd64 \
+    --image 'aodv2:dev-{{.Run.ID}}' --file deploy_aks/image/Dockerfile "$context"
+)
 ```
 
-The final `.` is the build context: the directory that supplies the files for
-the [Dockerfile](Dockerfile). Azure CLI 2.89.1 honors the adjacent
-[Dockerfile.dockerignore](Dockerfile.dockerignore) when packaging the upload.
-No temporary folder or manual tar command is needed. If using another CLI
-version, confirm it honors these rules before uploading from the repo root.
+ACR substitutes the run ID in the tag. Record the digest and share the full
+`REGISTRY/aodv2:dev-RUN_ID` reference. Set `newName` and `newTag` in the
+[deployment](../deployment/kustomization.yaml) before rollout. This build does
+not move `latest` or change any running pods.
 
-### B. Local Docker/BuildKit
+## Build locally without a registry push
 
-On a trusted Linux/amd64 builder with Docker, use the repository root (`.`)
-as the context. The [Docker ignore rules](Dockerfile.dockerignore) limit
-which files the recipe can copy. `--pull` checks the registry for the current
-Azure Linux Python `3.12` base. Unlike route A, **you push separately**.
+**Local Docker:** From the repository root with the prepared `debs/` directory:
 
 ```bash
-az acr login --name "$ACR" &&
 docker build --pull --platform linux/amd64 -f deploy_aks/image/Dockerfile \
-  -t "$REGISTRY/aodv2:latest" . &&
-docker push "$REGISTRY/aodv2:latest"
+  -t aodv2:dev-local .
 ```
 
-## 3. Hand off the published image
-
-After the build and push succeed, print the reference for the cluster administrator:
-
-```bash
-printf '%s/aodv2:latest\n' "$REGISTRY"
-```
-
-Use the published reference when [preparing the deployment
-folder](../README.md#install-and-configure-cluster-administrator). Publishing
-a new `:latest` does not restart running collectors; the cluster administrator
-can [roll out the new image](../deployment/README.md#optional-roll-out-a-newly-published-image).
+Building the image does not exercise the entrypoint. Verify startup on an
+isolated [AKS deployment](../deployment/README.md).

@@ -7,26 +7,20 @@
 | After deployment | [daemonset.yaml](deployment/daemonset.yaml) | Tells Kubernetes which nodes need a collector pod and which node resources each pod can use. |
 | Each time a collector starts | [entrypoint.sh](image/entrypoint.sh) | Mounts the pod's private BPF filesystem and starts AOD. AOD creates its own archive directory when needed. |
 
-The line numbers below refer to those four files. For the reasons behind the design, see the [design doc](design.md); for commands to deploy it, see the [operations guide](README.md).
+For the reasons behind the design, see the [design doc](design.md); for commands to deploy it, see the [operations guide](deployment/README.md).
 
 ## 1. Dockerfile: what goes into the image?
 
-Build from the repository root. `COPY` sources below are relative to that root; relative destinations are inside the image's current working directory.
+Follow the [image runbook](image/README.md) to verify the DEB and build the collector.
 
-| Lines | Instruction | Meaning |
-|---|---|---|
-| 1 | `FROM .../azurelinux/base/python:3.12` | Builds on Azure Linux with Python 3.12. The tag can move to a newer base build within that Python version. |
-| 2-4 | `RUN tdnf -y --repoid=azurelinux-official-base install ...` | Installs from the specified package repository without prompting. NumPy handles event batches, PyYAML reads config, and `python3-zstandard` compresses bundles. |
-| 3-4 | `systemd libbpf util-linux tcpdump trace-cmd` | Provides `journalctl` for reading logs, the library for working with eBPF, `findmnt`/`mount` for startup, and the optional packet/trace recorders. Installing `systemd` does **not** start it in the pod. |
-| 4 | `&& tdnf clean all` | Clears package-manager caches after a successful install so they don't remain in the image. |
-| 5 | `ENV PYTHONDONTWRITEBYTECODE=1` | Stops Python from trying to write `.pyc` cache files beside the source on the read-only container filesystem. |
-| 6 | `WORKDIR /opt/aodv2` | Sets the destination for the following copies and the working directory for build checks. |
-| 7 | `COPY src/ src/` | Copies the allowed runtime files, including prebuilt `nfsslower`, `nfsiosnoop` and the ring-buffer reader library. The [build-context rules](image/Dockerfile.dockerignore) select them; this line does **not** compile them. |
-| 8-10 | Three more `COPY` instructions | Copy the dependency generator into `tools/`, the project metadata into `/opt/aodv2/`, and the startup script into that same directory. |
-| 11 | `RUN python3 tools/gen_deps.py` | Generates the list of Python dependencies and minimum versions that AOD checks at startup. |
-| 12 | `PYTHONPATH=src ... verify_runtime_deps(); import Controller` | Checks the installed dependencies and verifies that the controller can be imported. Importing it is not the same as starting the daemon. |
-| 13 | `nfsslower --help` and `nfsiosnoop --help` | Checks that both native tools can start; `>/dev/null` discards help text. The `&&` chain fails the build if a check fails. It does not test attachment to an AKS kernel. |
-| 14-15 | `WORKDIR /tmp`; `ENTRYPOINT [...]` | New containers start in `/tmp`. Their first process is `/bin/sh` running the entrypoint script, not a systemd service. |
+| Instruction | Meaning |
+|---|---|
+| `FROM ubuntu:24.04` | Supplies the collector's userspace, independent of the node distribution. |
+| `COPY debs/...` | Stages the verified DEB, not development binaries or Python sources. |
+| `RUN ... apt-get install ...` | Installs the DEB and tools, including `tcpdump` and `trace-cmd`, then removes the installer and APT indexes from the image filesystem. Neither recorder starts during installation. |
+| `RUN rm /etc/aodv2/config.yaml` | Removes the VM profile in favor of the mounted AKS configuration. |
+| `ENV PYTHONDONTWRITEBYTECODE=1` | Disables Python cache writes on the read-only root. |
+| `COPY ... entrypoint.sh`, `WORKDIR /tmp`, `ENTRYPOINT [...]` | Installs the launcher in `/opt/aodv2/` and starts it in `/tmp`. |
 
 ## 2. Kustomization: what will Kubernetes receive?
 
@@ -37,7 +31,7 @@ Build from the repository root. `COPY` sources below are relative to that root; 
 | 5-8 | `configMapGenerator`; `name`; `files: config.yaml` | Creates a ConfigMap with the [AOD config](deployment/config.yaml) stored under the key `config.yaml`. Kustomize adds a content hash to `aodv2-config` and updates the DaemonSet's reference; changing config rolls the pods when applied. |
 | 9-10 | `images`; `name: aodv2` | Finds the short `image: aodv2` reference in the DaemonSet so it can be replaced. |
 | 11 | `newName` | Supplies the full registry/repository name. The published example is a placeholder; use a registry the cluster is approved and authorized to pull from. |
-| 12 | `newTag: latest` | AKS pulls the **finished collector** by `:latest`. The builder, not the node, selects the Azure Linux base by `:3.12`. |
+| 12 | `newTag` | Set this to the published collector tag. The example `latest` does not select a new development tag automatically. |
 
 `kubectl kustomize deploy_aks/deployment` shows the result without deploying. `kubectl apply -k deploy_aks/deployment` renders **and** submits it. Neither command builds an image.
 
@@ -62,7 +56,7 @@ The default DaemonSet rollout replaces one collector at a time without a surge. 
 | Lines | Setting | Meaning |
 |---|---|---|
 | 20-22 | `containers`; `name: collector`; `image: aodv2` | Defines the container addressed by `kubectl logs ... -c collector`. Kustomize replaces its short image name before deployment. |
-| 23 | `imagePullPolicy: Always` | Resolves `:latest` at each container start. Cached layers can be reused; running containers do not update in place. |
+| 23 | `imagePullPolicy: Always` | Resolves the selected tag at each container start. Cached layers can be reused; running containers do not update in place. |
 | 24-26 | `securityContext`; `privileged: true`; `runAsUser: 0` | Runs as root with broad node-level privileges for kernel tracing and mounting the BPF filesystem. Only trusted operators should control this pod. |
 | 27 | `readOnlyRootFilesystem: true` | Prevents writes to the container's root filesystem. Explicit writable mounts still work. |
 | 28-29 | `AOD_CONFIG=/etc/aodv2/config.yaml` | Tells AOD to read the config file mounted from the generated ConfigMap. |
