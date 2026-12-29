@@ -1,11 +1,11 @@
-# AKS deployment: four files, from build to startup
+# AKS deployment: from build to startup
 
 | When | File | What it does |
 |---|---|---|
 | Build time | [Dockerfile](image/Dockerfile) | Packages AOD and its tools into an image. Nothing is installed on an AKS node by this step. |
 | Before deployment | [kustomization.yaml](deployment/kustomization.yaml) | Renders the DaemonSet and its configuration, substituting the image the nodes should pull. |
 | After deployment | [daemonset.yaml](deployment/daemonset.yaml) | Tells Kubernetes which nodes need a collector pod and which node resources each pod can use. |
-| Each time a collector starts | [entrypoint.sh](image/entrypoint.sh) | Mounts the pod's private BPF filesystem and starts AOD. AOD creates its own archive directory when needed. |
+| Each time a collector starts | [entrypoint.sh](image/entrypoint.sh) | Mounts the pod's private BPF filesystem and always boots systemd with AOD stopped. |
 
 For the reasons behind the design, see the [design doc](design.md); for commands to deploy it, see the [operations guide](deployment/README.md).
 
@@ -18,9 +18,11 @@ Follow the [image runbook](image/README.md) to verify the DEB and build the coll
 | `FROM ubuntu:24.04` | Supplies the collector's userspace, independent of the node distribution. |
 | `COPY debs/...` | Stages the verified DEB, not development binaries or Python sources. |
 | `RUN ... apt-get install ...` | Installs the DEB and tools, including `tcpdump` and `trace-cmd`, then removes the installer and APT indexes from the image filesystem. Neither recorder starts during installation. |
-| `RUN rm /etc/aodv2/config.yaml` | Removes the VM profile in favor of the mounted AKS configuration. |
-| `ENV PYTHONDONTWRITEBYTECODE=1` | Disables Python cache writes on the read-only root. |
-| `COPY ... entrypoint.sh`, `WORKDIR /tmp`, `ENTRYPOINT [...]` | Installs the launcher in `/opt/aodv2/` and starts it in `/tmp`. |
+| `RUN rm /etc/aodv2/config.yaml ...` | Removes the VM profile, disables automatic AOD startup without preventing manual starts, and clears only the image's machine ID. |
+| `ENV container=oci PYTHONDONTWRITEBYTECODE=1` | Marks this as a container and disables Python cache writes on the read-only root. |
+| `COPY ... container.conf` | Adds the [image-only settings](image/container.conf) for the packaged service. |
+| `STOPSIGNAL SIGRTMIN+3` | Requests orderly systemd shutdown when the runtime stops the container. |
+| `COPY ... entrypoint.sh`, `ENTRYPOINT [...]` | Installs the launcher in `/opt/aodv2/` and starts it in `/`. |
 
 ## 2. Kustomization: what will Kubernetes receive?
 
@@ -47,7 +49,7 @@ Follow the [image runbook](image/README.md) to verify the DEB and build the coll
 | 13-15 | `nodeSelector`: `linux`, `amd64` | Both node labels must match. Unlike `matchLabels` above, this selects **nodes**, not pods. |
 | 16-17 | `hostNetwork: true`; `ClusterFirstWithHostNet` | Shares the node network so the collector can observe node TCP connections and traffic. The DNS policy keeps cluster service-name resolution for this host-network pod. |
 | 18 | `automountServiceAccountToken: false` | Does not automatically put Kubernetes API credentials in the pod. The collector does not need them to observe NFS. |
-| 19 | `terminationGracePeriodSeconds: 90` | Gives the pod up to 90 seconds to shut down before Kubernetes can force it to stop. |
+| 19 | `terminationGracePeriodSeconds: 120` | Gives systemd time to finish shutdown beyond the service's 90-second timeout. |
 
 The default DaemonSet rollout replaces one collector at a time without a surge. The pod uses the default isolated PID and IPC namespaces, even though it shares the node network.
 
@@ -66,21 +68,22 @@ The default DaemonSet rollout replaces one collector at a time without a surge. 
 
 ### Volumes: read each pair of lines together
 
-`volumes` (line 47) defines **where something comes from**. `volumeMounts` (line 34) defines **where the container sees it**. The `name` connects the two. A `hostPath` is on this particular node; an `emptyDir` starts empty for this pod and is discarded when the pod is removed.
+`volumes` (line 48) defines **where something comes from**. `volumeMounts` (line 34) defines **where the container sees it**. The `name` connects the two. A `hostPath` is on this particular node; an `emptyDir` starts empty for this pod and is discarded when the pod is removed.
 
 | Mount / source lines | Volume | Source → path in container | Why it is there |
 |---|---|---|---|
-| 35 / 48 | `config` | Generated ConfigMap → `/etc/aodv2` (read-only) | The `config.yaml` key appears as the file named by `AOD_CONFIG`. |
-| 36 / 49 | `output` | Node `/var/lib/aod` → same path (writable) | `DirectoryOrCreate` lets Kubernetes create the directory if absent. Bundles stay on that node when the pod is replaced. |
-| 37 / 50 | `tmp` | `emptyDir` → `/tmp` (writable) | Gives tools scratch space even though the container root is read-only. |
-| 38 / 51 | `pins` | Separate `emptyDir` → `/sys/fs/bpf` | Mount propagation defaults to `None`, keeping the entrypoint's BPF mount private. The ring-buffer **data** is in kernel RAM, not in this directory. |
-| 39 / 52 | `btf` | Node `/sys/kernel/btf` → same path (read-only) | Exposes kernel type information used by the loaders to interpret kernel data and select tracing hooks. |
-| 40-41 / 53 | `tracing` | Node `/sys/kernel/tracing` → same path (writable) | Exposes trace events. Optional `trace-cmd` recording needs to start, stop and reset the **node's** tracer, not a private pod tracer. |
-| 42 / 54 | `syslog` | Node `/dev/log` → same path (read-only mount) | `type: Socket` requires an existing Unix socket. AOD can still **send** warnings through the socket; this is not a log file. |
-| 43 / 55 | `logs` | Node `/var/log` → same path (read-only) | Reads node logs such as `/var/log/syslog` into diagnostics; also exposes persistent journal files if present. |
-| 44 / 56 | `run-logs` | Node `/run/log` → same path (read-only) | Lets `journalctl` read runtime journal files on nodes that use them. |
-| 45 / 57 | `machine-id` | Node `/etc/machine-id` → same file (read-only) | Gives `journalctl` the node's machine identity when reading its journals. |
-| 46 / 58 | `node-mounts` | Node `/proc/1/mounts` → `/reference/node-mounts` (read-only) | Lets AOD snapshot the **node's** mounts rather than the pod's. It exposes the mount list, not the contents of any NFS share. |
+| 35 / 49 | `config` | Generated ConfigMap → `/etc/aodv2` (read-only) | The `config.yaml` key appears as the file named by `AOD_CONFIG`. |
+| 36 / 50 | `output` | Node `/var/lib/aod` → same path (writable) | `DirectoryOrCreate` lets Kubernetes create the directory if absent. Bundles stay on that node when the pod is replaced. |
+| 37 / 51 | `tmp` | `emptyDir` → `/tmp` (writable) | Gives tools scratch space even though the container root is read-only. |
+| 38 / 52 | `pins` | Separate `emptyDir` → `/sys/fs/bpf` | Mount propagation defaults to `None`, keeping the entrypoint's BPF mount private. The ring-buffer **data** is in kernel RAM, not in this directory. |
+| 39 / 53 | `btf` | Node `/sys/kernel/btf` → same path (read-only) | Exposes kernel type information used by the loaders to interpret kernel data and select tracing hooks. |
+| 40-41 / 54 | `tracing` | Node `/sys/kernel/tracing` → same path (writable) | Exposes trace events. Optional `trace-cmd` recording needs to start, stop and reset the **node's** tracer, not a private pod tracer. |
+| 42 / 55 | `syslog` | Node `/dev/log` → same path (read-only mount) | `type: Socket` requires an existing Unix socket. AOD can still **send** warnings through the socket; this is not a log file. |
+| 43 / 56 | `logs` | Node `/var/log` → same path (read-only) | Reads node logs such as `/var/log/syslog` into diagnostics; also exposes persistent journal files if present. |
+| 44 / 57 | `runtime` | Memory-backed `emptyDir` → `/run` | Private writable space for systemd and the log pipe. |
+| 45 / 58 | `run-logs` | Node `/run/log` → same path (read-only) | Lets `journalctl` read runtime journal files on nodes that use them. |
+| 46 / 59 | `machine-id` | Node `/etc/machine-id` → same file (read-only) | Gives `journalctl` the node's machine identity when reading its journals. |
+| 47 / 60 | `node-mounts` | Node `/proc/1/mounts` → `/reference/node-mounts` (read-only) | Lets AOD snapshot the **node's** mounts rather than the pod's. It exposes the mount list, not the contents of any NFS share. |
 
 For `hostPath`, `Directory`, `File` and `Socket` require an existing path of that type. If the check fails on a node, its collector cannot start. Only `output` uses `DirectoryOrCreate`.
 
@@ -90,10 +93,37 @@ For `hostPath`, `Directory`, `File` and `Socket` require an existing path of tha
 |---|---|---|
 | 1 | `#!/bin/sh` | Uses the system shell. The Dockerfile explicitly invokes `/bin/sh` with this script. |
 | 2 | `set -eu` | Stops on a failed setup command (`-e`) or use of an unset variable (`-u`). |
-| 3 | `umask 077` | Removes group and other-user permissions from newly created files and directories. AOD inherits this setting; existing files are not changed. |
-| 5-6 | `if [ "$$" -ne 1 ]` | Refuses to run unless this shell is PID 1, the initial process in the container. |
-| 6 | `findmnt ... -M /sys/fs/bpf -o PROPAGATION` | Checks that the exact mount point reports `private`. `-n` omits headings and `-r` uses raw output so the shell compares only the value. |
-| 7 | `findmnt ... -o FSTYPE` | Rejects an existing `bpf` filesystem there rather than mounting over it. The `\|\|` operators mean **any** of the three failed safety conditions triggers the error branch. |
-| 8-10 | `echo ... >&2`; `exit 1`; `fi` | Writes the reason to stderr and exits before mounting anything if the checks fail. `fi` ends the conditional. |
-| 11 | `mount -t bpf -o nosuid,nodev,noexec bpf /sys/fs/bpf` | **Required for this DaemonSet:** Kubernetes supplies a private `emptyDir`, not a BPF filesystem. The entrypoint mounts that filesystem; the loaders then create or reuse the ring buffer and pin it there as `aodrb`. The mount itself does not allocate the buffer. `nosuid,nodev,noexec` disable set-ID behavior, device-file use and program execution on the mount. |
-| 12 | `exec python3 /opt/aodv2/src/aod_entry.py` | Replaces the shell with AOD. Python is now PID 1 and receives Kubernetes shutdown signals directly. |
+| 3 | `umask 077` | Restricts launcher-created files. The service drop-in sets `UMask=0077` separately. |
+| 5-9 | `prepare_cgroup` | Reads PID 1's cgroup. If the container already sees its own root (`0::/`), no setup is needed. |
+| 11-17 | `grep`, `findmnt` | Accepts only the expected Kubernetes containerd scope on a cgroup v2 mount with private propagation and filesystem root `/`. |
+| 19-23 | `subtree`, `cgroup.procs` | Strips the `0::` prefix and verifies that PID 1 belongs to this exact scope. |
+| 25-28 | `mount --bind`, `exec unshare --cgroup` | Mounts only the collector's subtree over `/sys/fs/cgroup` and restarts the launcher as PID 1 in a new cgroup namespace. The checks run again, now seeing `0::/`. |
+| 30, 50 | `check_runtime_requirements` | Defines the checks and runs them in the same shell, so `$$` still identifies the entrypoint. |
+| 31-34 | `AOD_CONFIG` checks | Requires a readable configuration file before attempting a mount. |
+| 36-37 | `if [ "$$" -ne 1 ]` | Refuses to run unless this shell is PID 1, the initial process in the container. |
+| 37 | `findmnt ... -M /sys/fs/bpf -o PROPAGATION` | Checks that the exact mount point reports `private`. `-n` omits headings and `-r` uses raw output so the shell compares only the value. |
+| 38 | `findmnt ... -o FSTYPE` | Rejects an existing `bpf` filesystem there rather than mounting over it. The `\|\|` operators mean **any** of the three failed safety conditions triggers the error branch. |
+| 39-41 | `echo ... >&2`; `exit 1`; `fi` | Writes the reason to stderr and exits before mounting anything if the checks fail. `fi` ends the conditional. |
+| 43-47 | cgroup checks | Prepares and verifies a writable cgroup v2 root before starting systemd. |
+| 52-54 | `mount -t bpf -o nosuid,nodev,noexec bpf /sys/fs/bpf` | Mounts fresh bpffs over the private `emptyDir`. The NFS tools share the node kernel but don't need the node's existing pins. |
+| 56-58 | `test -p`, `mkfifo` | Creates a named pipe in the pod's memory-backed `/run` if it doesn't already exist. It does not store log history. |
+| 59 | `cat <>/run/aodv2-console >&2 &` | Opens the pipe read/write so `cat` survives writer restarts, forwards messages to the original container stderr for `kubectl logs`, and runs in the background. |
+| 60 | `exec /usr/lib/systemd/systemd --unit=slices.target` | Replaces the shell with systemd as PID 1 without starting AOD. Systemd resets its standard streams, but `cat` still has the original stderr. |
+
+`slices.target` requests the root slice (`-.slice`) and `system.slice` for
+resource management. It does not contain a list of services to start or stop.
+
+### [container.conf](image/container.conf): how does the packaged service behave here?
+
+The image installs this drop-in alongside the original [aodv2.service](../aodv2.service).
+It changes only the container, not a VM installation.
+
+| Lines | Meaning |
+|---|---|
+| 1-3 | `[Unit]` begins dependency settings. `DefaultDependencies=no` avoids pulling in normal VM initialization and removes the usual shutdown dependencies too. |
+| 4 | `Conflicts=shutdown.target` tells systemd to stop AOD when it activates the shutdown target. |
+| 5 | `Before=shutdown.target` orders the stop before shutdown completes. |
+| 6-7 | `RequiresMountsFor=/var/lib/aod /reference/node-mounts` keeps both mounts available so AOD can read the node mount table and write its final bundle. |
+| 9-10 | `[Service]` begins process settings. `UMask=0077` removes group and other permissions from newly created files and directories. |
+| 11 | `PassEnvironment` passes the container's logging and Python bytecode settings to AOD. |
+| 12-13 | Send stdout to the launcher's FIFO and make stderr use the same destination. This is the path to `kubectl logs`, not where diagnostic bundles are stored. |

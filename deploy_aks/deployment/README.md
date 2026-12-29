@@ -1,8 +1,8 @@
 # Deploy the AOD DaemonSet on AKS
 
 You deploy the DaemonSet; Kubernetes runs one AOD collector pod on each eligible
-Linux/amd64 node. AOD starts automatically inside each pod. There is no separate
-command to start AOD and no need to SSH into the nodes.
+Linux/amd64 node. The collector boots its own systemd with AOD stopped.
+Nothing is installed on the node.
 
 > **Known limitation: keep `trace-cmd` disabled on AKS.** It changes the
 > node's shared kernel tracer. Unexpected collector termination can leave
@@ -50,7 +50,14 @@ kubectl --context "$CTX" -n "$NS" get pods -l app.kubernetes.io/name=aodv2 -o wi
 ```
 
 Expect one Ready collector pod per intended node; the `NODE` column shows
-where each runs. This verifies rollout, not that a diagnostic event occurred.
+where each runs. This verifies rollout, not that AOD is collecting. To start
+the packaged service in one collector for the lifetime of that container:
+
+```sh
+POD="YOUR_COLLECTOR_POD"
+kubectl --context "$CTX" -n "$NS" exec "$POD" -c collector -- systemctl start aodv2
+```
+
 Diagnostics stay on the collecting node; nothing is uploaded.
 To check for detections and see whether collection finished, follow
 [Detect an anomaly](detect_anomalies.md).

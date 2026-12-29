@@ -1,7 +1,7 @@
 # Build the AKS collector image
 
 The [Dockerfile](Dockerfile) installs an existing AODv2 amd64 DEB on Ubuntu
-24.04. The launcher starts the packaged AOD application directly.
+24.04. The container always boots its own systemd with AOD stopped.
 The image build neither compiles the tools nor deploys to AKS. See the
 [image design](design.md) for runtime checks and required mounts.
 
@@ -33,7 +33,7 @@ separate VM, Azure DevOps pipeline or running AKS cluster is needed.
   ACR=YOUR_ACR_NAME
   context=$(mktemp -d)
   trap 'rm -rf "$context"' EXIT
-  cp --parents deploy_aks/image/{Dockerfile,Dockerfile.dockerignore,entrypoint.sh} \
+  cp --parents deploy_aks/image/{Dockerfile,Dockerfile.dockerignore,container.conf,entrypoint.sh} \
     debs/aodv2_*_amd64.deb "$context/"
   az acr build --registry "$ACR" --platform linux/amd64 \
     --image 'aodv2:dev-{{.Run.ID}}' --file deploy_aks/image/Dockerfile "$context"

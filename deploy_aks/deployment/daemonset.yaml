@@ -16,7 +16,7 @@ spec:
       hostNetwork: true
       dnsPolicy: ClusterFirstWithHostNet  # Keep cluster DNS with host networking.
       automountServiceAccountToken: false
-      terminationGracePeriodSeconds: 90
+      terminationGracePeriodSeconds: 120
       containers:
         - name: collector
           image: aodv2
@@ -41,6 +41,7 @@ spec:
             - {name: tracing, mountPath: /sys/kernel/tracing}
             - {name: syslog, mountPath: /dev/log, readOnly: true}
             - {name: logs, mountPath: /var/log, readOnly: true}
+            - {name: runtime, mountPath: /run}
             - {name: run-logs, mountPath: /run/log, readOnly: true}
             - {name: machine-id, mountPath: /etc/machine-id, readOnly: true}
             - {name: node-mounts, mountPath: /reference/node-mounts, readOnly: true}
@@ -53,6 +54,7 @@ spec:
         - {name: tracing, hostPath: {path: /sys/kernel/tracing, type: Directory}}
         - {name: syslog, hostPath: {path: /dev/log, type: Socket}}
         - {name: logs, hostPath: {path: /var/log, type: Directory}}
+        - {name: runtime, emptyDir: {medium: Memory, sizeLimit: 16Mi}}
         - {name: run-logs, hostPath: {path: /run/log, type: Directory}}
         - {name: machine-id, hostPath: {path: /etc/machine-id, type: File}}
         - {name: node-mounts, hostPath: {path: /proc/1/mounts, type: File}}

@@ -1,3 +1,4 @@
 **
 !debs/aodv2_*_amd64.deb
+!deploy_aks/image/container.conf
 !deploy_aks/image/entrypoint.sh

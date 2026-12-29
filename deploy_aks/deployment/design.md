@@ -59,7 +59,7 @@ are policy choices, not AOD requirements.
 | `containers[].name: collector` | Required | The exporter targets this container with `kubectl exec -c collector`. |
 | `image: aodv2` | Required | This is the name Kustomize matches. Set the pullable repository and tag in [kustomization.yaml](kustomization.yaml). |
 | `imagePullPolicy: Always` | Tunable | Resolves the image on each start. This is already the default for `:latest` on creation; keeping it explicit also applies it to versioned tags. A registry push alone does not restart pods. |
-| `terminationGracePeriodSeconds: 90` | Tunable | Gives the [controller](../../src/Controller.py) time to request a final snapshot and stop workers. Check shutdown under load before shortening it. |
+| `terminationGracePeriodSeconds: 120` | Tunable | Allows 30 seconds beyond the packaged unit's 90-second stop timeout for container shutdown. |
 
 The omitted `updateStrategy` defaults to `RollingUpdate` with `maxUnavailable: 1`
 and `maxSurge: 0`: replace one collector at a time without starting an extra one.
@@ -89,8 +89,11 @@ require cluster DNS or the default Kubernetes API token.
 
 [Controller.main](../../src/Controller.py) reads `AOD_LOG_STDERR` at startup.
 When set to `1`, [setup_logging](../../src/utils/syslogger.py) adds a Python
-handler that writes to standard error (INFO and above by default). The container
-runtime records stdout and stderr. The operator's `kubectl logs` command reads
+handler that writes to standard error (INFO and above by default). In the
+systemd image, the [drop-in](../image/container.conf) directs service output
+to a private FIFO. The launcher starts a reader that forwards it to the
+container's original stderr because systemd resets its inherited streams at boot.
+The operator's `kubectl logs` command reads
 those records through the Kubernetes API and kubelet; AOD does not call the API.
 
 The same logger still sends WARNING and above to the node's `/dev/log` socket
@@ -198,9 +201,10 @@ node's root directory. The labels show where each path comes from.
 |       |-- btf/vmlinux                node: read-only kernel type information
 |       `-- tracing/                   node: shared tracing controls
 |-- dev/log                            node: socket for sending log messages
-|-- run/log/                           node: volatile logs
+|-- run/                               pod: systemd runtime and log pipe
+|   `-- log/                           node: read-only volatile logs
 |-- reference/node-mounts              node: read-only view of /proc/1/mounts
-|-- tmp/                               pod: writable working directory
+|-- tmp/                               pod: writable scratch space
 `-- var/
     |-- log/                           node: persistent logs, when available
     `-- lib/aod/                       node: writable diagnostic output
@@ -209,9 +213,9 @@ node's root directory. The labels show where each path comes from.
 ```
 
 **When does AOD write to `/tmp`?** There is no `/tmp` write step in the
-default NFS collection flow. The [image](../image/Dockerfile) *starts* in
-`/tmp`; a working directory is not an output destination. The pod supplies
-it as writable scratch space if a tool needs it. On a trigger, the
+default NFS collection flow. The launcher and AOD service both start in `/`
+inside the container. The pod supplies `/tmp` as writable scratch space
+if a tool needs it. On a trigger, the
 [log collector](../../src/LogCollector.py) stages quick-action files under
 `/var/lib/aod/batches/aod_quick_<batch_id>/` and writes the `.tar.zst` beside
 that directory, not in `/tmp`. If enabled, `tcpdump` writes its live capture
@@ -224,7 +228,8 @@ memory and extracts to that directory when stopped for a snapshot.
 |---|---|---|---|---|
 | `config` | Generated ConfigMap `aodv2-config` (name gets a content hash) | `/etc/aodv2` | Read-only | **Required.** Its `config.yaml` key supplies the file named by `AOD_CONFIG`. |
 | `output` | Node `/var/lib/aod` (`DirectoryOrCreate`) | `/var/lib/aod` | Read-write | **Required.** Kubernetes creates this directory if absent. Recordings and bundles survive pod replacement on the same node, not necessarily node removal. The exporter expects `batches` here. |
-| `tmp` | Pod `emptyDir` | `/tmp` | Read-write | **Optional scratch space.** No default NFS action writes here. Check enabled tools before removing their writable working directory. |
+| `tmp` | Pod `emptyDir` | `/tmp` | Read-write | **Optional scratch space.** No default NFS action writes here. Check enabled tools before removing it. |
+| `runtime` | Memory-backed `emptyDir` | `/run` | Read-write | **Required for systemd.** Keeps the manager socket and service log pipe private to the pod. `/run/log` remains a separate read-only mount. |
 
 ### Kernel instrumentation
 
@@ -293,9 +298,10 @@ sequenceDiagram
     U->>A: Mount empty pins volume at /sys/fs/bpf<br/>and separate scratch volume at /tmp
     U->>A: Start /opt/aodv2/entrypoint.sh
     A->>K: Mount private BPF filesystem at /sys/fs/bpf
+    A->>A: Boot container systemd with slices.target (AOD stopped)
     Note over K,A: The directory is ready. No aodrb pin yet.
 
-    Note over K,A: 2. Start observation
+    Note over K,A: 2. Start observation when the service is started
     A->>A: Run aod_entry.py and check dependencies<br/>Read /etc/aodv2/config.yaml
     A->>A: Start nfsslower, nfsiosnoop and event reader
     A->>K: Loaders read type information via /sys/kernel/btf
