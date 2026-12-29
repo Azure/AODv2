@@ -1,5 +1,7 @@
 # Build the AKS collector image
 
+For an RPM-based image, see [Azure Linux 4](../image-azurelinux4/README.md).
+
 The [Dockerfile](Dockerfile) installs an existing AODv2 amd64 DEB on Ubuntu
 24.04. The container boots its own systemd and starts AOD if
 [`AOD_SERVICE`](../deployment/README.md#start-and-stop-collection) is `start`.

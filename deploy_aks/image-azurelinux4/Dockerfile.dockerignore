@@ -1,0 +1,3 @@
+**
+!rpms/aodv2-*.azl4.x86_64.rpm
+!deploy_aks/image/entrypoint.sh

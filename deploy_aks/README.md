@@ -10,7 +10,8 @@ using the `deployment/` folder supplied by your AOD maintainer. No repo clone is
 ## Prepare the image (maintainer)
 
 Follow the [developer runbook](image/README.md) to select an Ubuntu amd64 DEB,
-build and publish the image, and share `REGISTRY/aodv2:TAG`.
+build and publish the image, and share `REGISTRY/aodv2:TAG`. An
+[Azure Linux 4 image](image-azurelinux4/README.md) built from the RPM is also available.
 
 ## Install and configure (cluster administrator)
 

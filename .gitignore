@@ -18,6 +18,7 @@ rpm/
 rpmbuild/
 debbuild/
 debs/
+rpms/
 tmp/
 develop-eggs/
 dist/
