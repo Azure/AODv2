@@ -93,7 +93,7 @@ The root filesystem is read-only. The pod needs neither a Kubernetes API
 token nor host PID/IPC, full host root, debugfs tree, host executables,
 host Python libraries, customer PVC mounts or cloud credentials. A privileged
 pod is nevertheless a node trust boundary, **not** a tenant sandbox.
-Restrict who can change the DaemonSet or ConfigMap, exec into a collector,
+Restrict who can change the DaemonSet or its ConfigMaps, exec into a collector,
 or retrieve archives: node-wide logs and captures may include other workloads.
 
 ### Deployment and failure boundaries
@@ -106,6 +106,11 @@ or retrieve archives: node-wide logs and captures may include other workloads.
   Kustomize changes the ConfigMap name when its contents change, rolling the
   collectors without rebuilding the image. Never run two AOD collectors on
   the same node.
+- **Collection state:** The [manager](deployment/README.md#start-and-stop-collection) changes
+  `aodv2-state` independently of the monitoring config. It applies the
+  default or a per-node override to running collectors without a rollout.
+  On each container start, the DaemonSet's `postStart` hook applies that
+  state after the image boots systemd idle.
 - **Readiness vs. coverage:** A Ready pod proves neither eBPF attachment nor
   data collection. NFS hooks may not yet be present until a workload mounts
   NFS. Verify with a workload event and inspect the resulting bundle. A
@@ -130,16 +135,16 @@ Results from the three-node NFSv4.1 lab are scoped to the tested node image:
 
 **Before broader rollout:**
 
-- Complete the [pod-replacement check](../tests/aks/README.md): retrieve the
-  same archives after replacing a collector on its node, then collect a fresh
-  event.
-- Measure application latency, collector resource use and node disk usage
-  under representative load. The lab established functional coverage, not a
 - For `trace-cmd`, verify the node's tracer after termination as well as
   during collection. In the lab, an interrupted startup left NFS and RPC
   events enabled after pod deletion. A later graceful shutdown disabled
   the events but left the per-CPU buffer size changed. Pod removal alone
   does not guarantee restoration of shared tracing state.
+- Complete the [pod-replacement check](../tests/aks/README.md): retrieve the
+  same archives after replacing a collector on its node, then collect a fresh
+  event.
+- Measure application latency, collector resource use and node disk usage
+  under representative load. The lab established functional coverage, not a
   latency overhead or production memory limit.
 - Confirm registry approval, privileges, and kernel/logging support for the
   intended node pools. See the [operations guide](README.md) for installation,

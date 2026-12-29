@@ -2,6 +2,8 @@
 
 The [Dockerfile](Dockerfile) installs an existing AODv2 amd64 DEB on Ubuntu
 24.04. The container always boots its own systemd with AOD stopped.
+The [DaemonSet's postStart hook](../deployment/design.md#how-collectors-apply-saved-state)
+starts AOD if requested.
 The image build neither compiles the tools nor deploys to AKS. See the
 [image design](design.md) for runtime checks and required mounts.
 

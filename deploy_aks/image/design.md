@@ -44,6 +44,7 @@ The DEB normally enables [aodv2.service](../../aodv2.service). The image
 disables (not masks) it. `exec` replaces the shell with systemd as PID 1.
 The launcher always boots `slices.target`, without AOD or the VM's multi-user
 services. It needs neither a node name nor a saved state.
+The DaemonSet supplies the [postStart hook and state reader](../deployment/design.md#how-collectors-apply-saved-state) separately.
 The image-only [drop-in](container.conf) sets the
 service umask and logging, and controls startup and shutdown:
 

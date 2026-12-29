@@ -20,7 +20,8 @@ Before sharing the deployment folder, set the image registry and tag in
 [kustomization.yaml](deployment/kustomization.yaml), confirm the target nodes in
 [daemonset.yaml](deployment/daemonset.yaml), and set retention in
 [config.yaml](deployment/config.yaml). Give the customer the prepared `deployment/`
-folder and point them to the [quickstart](deployment/README.md) inside it.
+folder. The [manager](deployment/README.md#start-and-stop-collection) starts and stops AOD in place
+on all nodes or one named node. Replacement pods inherit the saved state.
 
 ### NFS collection settings
 
@@ -52,6 +53,9 @@ window. This folder is not required for deployment. Exec into a privileged colle
 powerful access; do not grant it as a general read-only viewer role.
 
 ## Retention and removal
+
+Before restarting AOD, [review SpaceWatcher retention](deployment/design.md#retention-on-restart).
+It can prune existing bundles immediately on startup.
 
 `/var/lib/aod/batches` on **each node** holds compressed bundles, including
 those still being written.

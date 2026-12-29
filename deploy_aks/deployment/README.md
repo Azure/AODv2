@@ -1,75 +1,101 @@
-# Deploy the AOD DaemonSet on AKS
+# Deploy and manage AOD on AKS
 
-You deploy the DaemonSet; Kubernetes runs one AOD collector pod on each eligible
-Linux/amd64 node. The collector boots its own systemd with AOD stopped.
-Nothing is installed on the node.
+> [!WARNING]
+> Keep `trace-cmd` disabled on AKS. It changes the node's shared kernel
+> tracer and can leave tracing active after the collector is gone.
 
-> **Known limitation: keep `trace-cmd` disabled on AKS.** It changes the
-> node's shared kernel tracer. Unexpected collector termination can leave
-> tracing active after the pod is gone. Even a graceful shutdown may leave
-> the trace buffer size changed. NFS anomaly detection, quick diagnostics
-> and optional `tcpdump` packet capture do not require `trace-cmd`.
+## Deploy
 
-**Before you start:** Get the `deployment/` folder from your AOD maintainer.
-It contains [kustomization.yaml](kustomization.yaml),
-[daemonset.yaml](daemonset.yaml), and [config.yaml](config.yaml). No repo
-clone is needed. Your AKS nodes must be able to pull the image from ACR.
+Use the supplied `deployment/` folder, Bash, `kubectl` and `jq`. Set the
+registry and tag in [kustomization.yaml](kustomization.yaml) to a collector
+image that supports the systemd lifecycle. Older images may record immediately.
 
-### 1. Open the deployment folder and set your values
+Set retention under `cleanup` in [config.yaml](config.yaml). Defaults:
+`max_log_age_days: 2` and `max_total_log_size_mb: 0.5` per node. Increase the
+test budget before relying on manual export. Size limits can shorten retention.
 
-On your workstation or in Azure Cloud Shell, open Bash in the directory
-containing the supplied `deployment/` folder. Use the same terminal throughout.
-For `CTX`, use the **NAME** shown by `kubectl config get-contexts` for your
-target cluster. For `NS`, use the namespace your cluster admin approved for
-privileged pods, host networking, and node mounts.
+Choose the context **NAME** from `kubectl config get-contexts` and a namespace
+approved for privileged pods, host networking and node mounts.
 
-```sh
-cd deployment  # Go to the folder containing kustomization.yaml, daemonset.yaml, and config.yaml.
-CTX="YOUR_CONTEXT_NAME"       # Copy NAME from kubectl config get-contexts
-NS="YOUR_APPROVED_NAMESPACE"  # Use the name agreed with your cluster admin
-```
-
-If you're setting up a **new** namespace, an authorized admin creates it once
-with `kubectl --context "$CTX" create namespace "$NS"`. Skip this for an existing namespace.
-
-### 2. Deploy from this folder
-
-```sh
+```bash
+cd deployment
+CTX="YOUR_CONTEXT_NAME"
+NS="YOUR_APPROVED_NAMESPACE"
 kubectl --context "$CTX" -n "$NS" apply -k .
-```
-
-`-k .` tells `kubectl` to follow `kustomization.yaml` in the current folder.
-It applies the **ConfigMap** and **DaemonSet** in `"$NS"`, not the Markdown
-files. The DaemonSet controller creates the collector pods in that namespace.
-
-### 3. Verify the result
-
-```sh
 kubectl --context "$CTX" -n "$NS" rollout status ds/aodv2 --timeout=5m
-kubectl --context "$CTX" -n "$NS" get pods -l app.kubernetes.io/name=aodv2 -o wide
 ```
 
-Expect one Ready collector pod per intended node; the `NODE` column shows
-where each runs. This verifies rollout, not that AOD is collecting. To start
-the packaged service in one collector for the lifetime of that container:
+**A fresh `kubectl apply -k .` deploys collectors but does not start AOD.**
+Start collection below. Reapplying preserves the saved state.
+
+## Start and stop collection
+
+> [!WARNING]
+> [Export and verify](../log_export/README.md) needed bundles **before starting
+> or restarting AOD**. Cleanup can delete them immediately.
+
+Start or stop without `--node` applies to **all eligible Linux/amd64 nodes**
+and clears individual settings. New nodes inherit the result.
+Run one manager command at a time. Overlapping starts and stops can leave
+the service in a different state from the saved request.
+
+**Start monitoring NFS:**
+
+```bash
+bash aod_manager.sh start "$CTX" "$NS"
+```
+
+> [!WARNING]
+> **Use the manager to keep AOD stopped.** A direct `systemctl stop aodv2`
+> is temporary. If the saved state is `running`, AOD starts again on restart
+> or pod replacement.
+
+**Stop collection:**
+
+```bash
+bash aod_manager.sh stop "$CTX" "$NS"
+```
+
+### Find and control one node
+
+Find your application pod below and copy **NODE** from its row:
 
 ```sh
-POD="YOUR_COLLECTOR_POD"
-kubectl --context "$CTX" -n "$NS" exec "$POD" -c collector -- systemctl start aodv2
+kubectl --context "$CTX" -n YOUR_WORKLOAD_NAMESPACE get pods -o wide
 ```
 
-Diagnostics stay on the collecting node; nothing is uploaded.
-To check for detections and see whether collection finished, follow
-[Detect an anomaly](detect_anomalies.md).
+Append `--node` to any manager command. For example, stop only that node:
 
-### Optional: roll out a newly published image
+```sh
+NODE="PASTE_NODE_NAME_HERE"
+bash aod_manager.sh stop "$CTX" "$NS" --node "$NODE"
+```
 
-Publishing a new `:latest` image does not restart running collectors, and
-reapplying unchanged YAML does not trigger a rollout. New or restarted pods
-pick up the current tag, so nodes can run different builds. To update the
-existing collectors now, run:
+Settings follow the node name, even if reused. If no collector is found,
+check the spelling: the request was saved but not verified.
+
+## Inspect or export diagnostics
+
+To request a snapshot while AOD is running, use the collector name from
+`kubectl --context "$CTX" -n "$NS" get pods -o wide`:
+
+```sh
+POD="PASTE_COLLECTOR_POD_NAME_HERE"
+kubectl --context "$CTX" -n "$NS" exec "$POD" -c collector -- systemctl kill --kill-whom=main -s SIGUSR1 aodv2
+```
+
+After stopping, confirm each node was verified. Resolve failures and retry.
+[Export bundles](../log_export/README.md) while collectors are deployed.
+Nothing uploads automatically. Node replacement or scale-in can erase data.
+
+## Update or uninstall
+
+To pick up a new build under the same image tag:
 
 ```sh
 kubectl --context "$CTX" -n "$NS" rollout restart ds/aodv2
 kubectl --context "$CTX" -n "$NS" rollout status ds/aodv2 --timeout=5m
 ```
+
+To uninstall **after exporting**, run `kubectl --context "$CTX" -n "$NS" delete -k .`
+from the same folder. This removes saved settings, not node files.
