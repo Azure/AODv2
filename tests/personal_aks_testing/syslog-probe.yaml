@@ -10,9 +10,9 @@ spec:
       requiredDuringSchedulingIgnoredDuringExecution:
         nodeSelectorTerms:
           - matchFields:
-              - {key: metadata.name, operator: In, values: ["REPLACE_NODE"]}
+              - { key: metadata.name, operator: In, values: ["REPLACE_NODE"] }
   securityContext:
-    seccompProfile: {type: RuntimeDefault}
+    seccompProfile: { type: RuntimeDefault }
     runAsNonRoot: true
     runAsUser: 1000
     runAsGroup: 1000
@@ -22,11 +22,11 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
-        capabilities: {drop: ["ALL"]}
+        capabilities: { drop: ["ALL"] }
       env:
-        - {name: PYTHONPATH, value: /opt/aodv2/src}
+        - { name: PYTHONPATH, value: /opt/aodv2/src }
         - name: PROBE_UID
-          valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+          valueFrom: { fieldRef: { fieldPath: metadata.uid } }
       command: ["python3", "-c"]
       args:
         - |
@@ -37,6 +37,6 @@ spec:
           setup_logging(stderr=True)
           logging.getLogger("probe").warning("AOD-SYSLOG-PROBE %s", os.environ["PROBE_UID"])
       volumeMounts:
-        - {name: syslog, mountPath: /dev/log, readOnly: true}
+        - { name: syslog, mountPath: /dev/log, readOnly: true }
   volumes:
-    - {name: syslog, hostPath: {path: /dev/log, type: Socket}}
+    - { name: syslog, hostPath: { path: /dev/log, type: Socket } }

@@ -106,11 +106,10 @@ or retrieve archives: node-wide logs and captures may include other workloads.
   Kustomize changes the ConfigMap name when its contents change, rolling the
   collectors without rebuilding the image. Never run two AOD collectors on
   the same node.
-- **Collection state:** The [manager](deployment/README.md#start-and-stop-collection) changes
-  `aodv2-state` independently of the monitoring config. It applies the
-  default or a per-node override to running collectors without a rollout.
-  On each container start, the DaemonSet's `postStart` hook applies that
-  state after the image boots systemd idle.
+- **Starting and stopping:** [`AOD_SERVICE`](deployment/README.md#start-and-stop-collection)
+  in the DaemonSet decides whether each new collector boots with AOD running.
+  Changing it replaces every collector, so nothing outside the DaemonSet has
+  to remember the choice.
 - **Readiness vs. coverage:** A Ready pod proves neither eBPF attachment nor
   data collection. NFS hooks may not yet be present until a workload mounts
   NFS. Verify with a workload event and inspect the resulting bundle. A
@@ -140,7 +139,7 @@ Results from the three-node NFSv4.1 lab are scoped to the tested node image:
   events enabled after pod deletion. A later graceful shutdown disabled
   the events but left the per-CPU buffer size changed. Pod removal alone
   does not guarantee restoration of shared tracing state.
-- Complete the [pod-replacement check](../tests/aks/README.md): retrieve the
+- Complete the [pod-replacement check](../tests/personal_aks_testing/README.md): retrieve the
   same archives after replacing a collector on its node, then collect a fresh
   event.
 - Measure application latency, collector resource use and node disk usage

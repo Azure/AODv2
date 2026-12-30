@@ -6,6 +6,8 @@ spec:
   selector:
     matchLabels: {app.kubernetes.io/name: aodv2}
   minReadySeconds: 10
+  updateStrategy:
+    rollingUpdate: {maxUnavailable: 100%}  # Switch AOD_SERVICE on all nodes together.
   template:
     metadata:
       labels: {app.kubernetes.io/name: aodv2}
@@ -26,31 +28,19 @@ spec:
             runAsUser: 0
             readOnlyRootFilesystem: true
           env:
-            - name: NODE_NAME
-              valueFrom:
-                fieldRef:
-                  fieldPath: spec.nodeName
+            - {name: AOD_SERVICE, value: stop}
             - {name: AOD_CONFIG, value: /etc/aodv2/config.yaml}
             - {name: AOD_LOG_STDERR, value: "1"}
           resources:
             requests: {cpu: 100m, memory: 128Mi}
             limits: {cpu: 250m, memory: 512Mi}
-          lifecycle:
-            postStart:
-              exec:
-                command: [/bin/sh, /opt/aodv2/lifecycle/collector_state.sh, startup]
+          # start: Ready only while AOD is running. stop: always Ready.
           readinessProbe:
-            initialDelaySeconds: 0
-            periodSeconds: 10
             timeoutSeconds: 5
-            failureThreshold: 3
-            successThreshold: 1
             exec:
-              command: [/bin/sh, /opt/aodv2/lifecycle/collector_state.sh, check]
+              command: [/bin/sh, -c, '[ "$AOD_SERVICE" = stop ] || systemctl is-active --quiet aodv2']
           volumeMounts:
             - {name: config, mountPath: /etc/aodv2, readOnly: true}
-            - {name: state, mountPath: /etc/aodv2-state, readOnly: true}
-            - {name: lifecycle, mountPath: /opt/aodv2/lifecycle, readOnly: true}
             - {name: output, mountPath: /var/lib/aod}
             - {name: tmp, mountPath: /tmp}
             - {name: pins, mountPath: /sys/fs/bpf}
@@ -65,8 +55,6 @@ spec:
             - {name: node-mounts, mountPath: /reference/node-mounts, readOnly: true}
       volumes:
         - {name: config, configMap: {name: aodv2-config}}
-        - {name: state, configMap: {name: aodv2-state}}
-        - {name: lifecycle, configMap: {name: aodv2-lifecycle}}
         - {name: output, hostPath: {path: /var/lib/aod, type: DirectoryOrCreate}}
         - {name: tmp, emptyDir: {}}
         - {name: pins, emptyDir: {}}

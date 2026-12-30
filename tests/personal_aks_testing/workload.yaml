@@ -8,7 +8,7 @@ spec:
   automountServiceAccountToken: false
   restartPolicy: Never
   securityContext:
-    seccompProfile: {type: RuntimeDefault}
+    seccompProfile: { type: RuntimeDefault }
     runAsNonRoot: true
     runAsUser: 1000
     runAsGroup: 1000
@@ -19,9 +19,9 @@ spec:
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
-        capabilities: {drop: ["ALL"]}
+        capabilities: { drop: ["ALL"] }
       volumeMounts:
-        - {name: nfs, mountPath: /mnt/nfs}
+        - { name: nfs, mountPath: /mnt/nfs }
   volumes:
     - name: nfs
-      persistentVolumeClaim: {claimName: replace-with-dedicated-test-claim}
+      persistentVolumeClaim: { claimName: replace-with-dedicated-test-claim }

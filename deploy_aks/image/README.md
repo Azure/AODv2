@@ -1,33 +1,36 @@
 # Build the AKS collector image
 
+For an RPM-based image, see [Azure Linux 4](../image-azurelinux4/README.md).
+
 The [Dockerfile](Dockerfile) installs an existing AODv2 amd64 DEB on Ubuntu
-24.04. The container always boots its own systemd with AOD stopped.
-The [DaemonSet's postStart hook](../deployment/design.md#how-collectors-apply-saved-state)
-starts AOD if requested.
+24.04. The container boots its own systemd and starts AOD if
+[`AOD_SERVICE`](../deployment/design.md#how-aod-starts-and-stops) is `start`.
 The image build neither compiles the tools nor deploys to AKS. See the
 [image design](design.md) for runtime checks and required mounts.
 
 ## Prepare the package
 
-From the repository root, put the `ubuntu-24.04-amd64-deb` artifact from a
-trusted [package build](../../.github/aod-build.yaml) in `debs/`. Use exactly
-one `aodv2_*_amd64.deb` and its `sha256sums.txt`. The checksum checks integrity,
-not the publisher's identity. Use only trusted inputs: APT runs package scripts.
-
-Verify the downloaded artifact from the repository root:
+From the repository root, on Ubuntu 24.04 amd64:
 
 ```bash
-(cd debs && sha256sum -c sha256sums.txt)
+sudo apt-get update
+sudo apt-get install -y --no-install-recommends \
+  build-essential clang debhelper dpkg-dev libbpf-dev libelf-dev \
+  linux-tools-generic python3 zlib1g-dev
+git submodule update --init
+make deb BPFTOOL="$(find /usr/lib/linux-tools-* -name bpftool | sort -V | tail -n 1)"
+sha256sum -c debs/sha256sums.txt
 ```
 
-For a local `make deb` build, run `sha256sum -c debs/sha256sums.txt` instead:
-Make writes paths relative to the repository root. Stop if verification fails.
+Keep exactly one `aodv2_*_amd64.deb` in `debs/`. If you use a DEB built
+elsewhere, take it only from a trusted source: APT runs package scripts, and the
+checksum does not verify who built it.
 
 ## Build and push directly with ACR
 
 Use Bash on Linux with an Azure CLI login authorized to build in your private
 Azure Container Registry. ACR Tasks supplies the builder; no Docker daemon,
-separate VM, Azure DevOps pipeline or running AKS cluster is needed.
+separate VM or running AKS cluster is needed.
 
 ```bash
 (
@@ -35,7 +38,7 @@ separate VM, Azure DevOps pipeline or running AKS cluster is needed.
   ACR=YOUR_ACR_NAME
   context=$(mktemp -d)
   trap 'rm -rf "$context"' EXIT
-  cp --parents deploy_aks/image/{Dockerfile,Dockerfile.dockerignore,container.conf,entrypoint.sh} \
+  cp --parents deploy_aks/image/{Dockerfile,Dockerfile.dockerignore,entrypoint.sh} \
     debs/aodv2_*_amd64.deb "$context/"
   az acr build --registry "$ACR" --platform linux/amd64 \
     --image 'aodv2:dev-{{.Run.ID}}' --file deploy_aks/image/Dockerfile "$context"

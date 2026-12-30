@@ -3,10 +3,13 @@
 Use an isolated cluster or two quiet, dedicated Linux/amd64 test nodes with
 no other AOD collector. This test deliberately uses sensitive thresholds;
 **never apply its config to production**. Prepare the collector image as in
-the [deployment guide](../../deploy_aks/README.md). Provide a dedicated NFSv4.1
+the testing guide. Keep the same unique
+image tag throughout the test so replacement pods run the same software.
+Provide a dedicated NFSv4.1
 RWX test PVC accessible to UID/GID 1000 in the workload namespace. This
 fixture does not provision storage, install packages on nodes or upload data.
 The verifier uses Python 3.9+, GNU tar and zstd on the operator workstation.
+The commands require Bash, `kubectl` and `jq`.
 This profile also checks for changes in established TCP connections to remote
 port 2049 once per watch interval (one second). Neither `tcpdump` nor `trace-cmd`
 is enabled.
@@ -18,19 +21,63 @@ is enabled.
    2 and one pod on each intended node:
 
    ```sh
-   kubectl -n aod-system apply -k tests/aks
+   kubectl -n aod-system apply -k tests/personal_aks_testing
    kubectl -n aod-system rollout status ds/aodv2
    kubectl -n aod-system get ds aodv2
    kubectl -n aod-system get pods -l app.kubernetes.io/name=aodv2 -o wide
    ```
 
-   A fresh deployment is idle. Start the collectors before generating traffic:
+   **Real image check:** unlike the build smoke test, this runs against pods
+   booted with the image's actual entrypoint. Set `IMAGE` to the exact image
+   reference you built, not a value read back from the cluster.
+
+   ```bash
+   CTX=$(kubectl config current-context)
+   IMAGE=YOUR_REGISTRY/aodv2:YOUR_UNIQUE_TAG
+   bash tests/personal_aks_testing/check_image.sh "$CTX" aod-system "$IMAGE" idle
+   ```
+
+   On a fresh deployment of the systemd image, verify that each collector boots with `systemctl
+   is-system-running` reporting `running` and `systemctl is-active aodv2`
+   reporting `inactive` (exit 3). From the repository root, start AOD on both
+   nodes. Both pods are replaced, so expect new UIDs and zero restarts.
 
    ```sh
    CTX=$(kubectl config current-context)
-   bash deploy_aks/deployment/aod_manager.sh start "$CTX" aod-system
-   bash deploy_aks/deployment/aod_manager.sh status "$CTX" aod-system
+   collectors() {
+     kubectl -n aod-system get pods -l app.kubernetes.io/name=aodv2 \
+       -o custom-columns='NODE:.spec.nodeName,NAME:.metadata.name,UID:.metadata.uid,RESTARTS:.status.containerStatuses[?(@.name=="collector")].restartCount'
+   }
+   service() {
+     kubectl -n aod-system set env ds/aodv2 "AOD_SERVICE=$1" &&
+       kubectl -n aod-system rollout status ds/aodv2 --timeout=5m
+   }
+   collectors
+   service start
+   collectors
+   service start    # Same value: the UIDs must not change.
+   collectors
+   bash tests/personal_aks_testing/check_image.sh "$CTX" aod-system "$IMAGE" running
    ```
+
+   This checks PID 1, systemd, cgroup and BPF mounts, service state and restarts.
+   It does not prove that the NFS tools attached. Verify actual bundles in step 3.
+   Reapplying the overlay resets `AOD_SERVICE` to `stop`, so do not reapply it
+   until step 5.
+
+   **Check one-node control and readiness before generating traffic.** Set
+   `POD` to one collector's name. Stop only its service. Expect NotReady until
+   you start it again. Neither pod should restart.
+
+   ```sh
+   kubectl -n aod-system exec "$POD" -c collector -- systemctl stop aodv2
+   kubectl -n aod-system wait --for=condition=Ready=false "pod/$POD" --timeout=2m
+   kubectl -n aod-system exec "$POD" -c collector -- systemctl start aodv2
+   kubectl -n aod-system wait --for=condition=Ready "pod/$POD" --timeout=2m
+   collectors
+   ```
+
+   Require unchanged pod UIDs and restart counts.
 
 2. Make two copies of [workload.yaml](workload.yaml), one per node. Set the
    names to `aod-test-writer-a` / `aod-test-writer-b`, substitute each node's
@@ -47,15 +94,15 @@ is enabled.
    START=$(date -u +%FT%TZ)
    for id in a b; do
      kubectl -n "$NS" exec -i "aod-test-writer-$id" -- python3 - \
-       < tests/aks/trigger.py > "trigger-$id.txt" || exit 1
+       < tests/personal_aks_testing/trigger.py > "trigger-$id.txt" || exit 1
    done
    sleep 6
    END=$(date -u +%FT%TZ)
    python3 deploy_aks/log_export/export_logs.py --start "$START" --end "$END" --output before
    UID_A=$(kubectl -n "$NS" get pod aod-test-writer-a -o jsonpath='{.metadata.uid}')
    UID_B=$(kubectl -n "$NS" get pod aod-test-writer-b -o jsonpath='{.metadata.uid}')
-   python3 tests/aks/verify.py "before/$NODE_A" trigger-a.txt "$UID_A"
-   python3 tests/aks/verify.py "before/$NODE_B" trigger-b.txt "$UID_B"
+   python3 tests/personal_aks_testing/verify.py "before/$NODE_A" trigger-a.txt "$UID_A"
+   python3 tests/personal_aks_testing/verify.py "before/$NODE_B" trigger-b.txt "$UID_B"
    ```
 
    Require **both** latency and error bundles per node, with a detection
@@ -87,7 +134,15 @@ is enabled.
 
 4. Delete **only the collector pod on node A**, not the node or workload.
    Wait for a new Ready pod with a **different UID on node A** and exactly
-   two Ready collectors again. Re-export the original window and compare it
+   two Ready collectors again. Confirm the replacement started AOD by itself.
+   Set `POD` to the new pod name; expect `0` and `active`:
+
+   ```sh
+   kubectl -n aod-system get pod "$POD" -o jsonpath='{.status.containerStatuses[?(@.name=="collector")].restartCount}{"\n"}'
+   kubectl -n aod-system exec "$POD" -c collector -- systemctl is-active aodv2
+   ```
+
+   Re-export the original window and compare it
    byte-for-byte, then require a fresh pair of events on the replacement:
 
    ```sh
@@ -95,14 +150,19 @@ is enabled.
    diff -qr "before/$NODE_A" "retained/$NODE_A"
    START2=$(date -u +%FT%TZ)
    kubectl -n "$NS" exec -i aod-test-writer-a -- python3 - \
-     < tests/aks/trigger.py > trigger-replaced.txt
+     < tests/personal_aks_testing/trigger.py > trigger-replaced.txt
    sleep 6
    END2=$(date -u +%FT%TZ)
    python3 deploy_aks/log_export/export_logs.py --node "$NODE_A" --start "$START2" --end "$END2" --output after
-   python3 tests/aks/verify.py "after/$NODE_A" trigger-replaced.txt "$UID_A"
+   python3 tests/personal_aks_testing/verify.py "after/$NODE_A" trigger-replaced.txt "$UID_A"
    ```
 
-5. Remove the two test workload pods, `kubectl -n aod-system delete -k tests/aks`
+5. Run `service stop`. Require two new Ready collectors, each with inactive
+   AOD, and a new `aod_shutdown` bundle on each node. Repeat `service stop` and
+   confirm pod UIDs are unchanged. Export the original window to a fresh
+   directory and compare with `before` to verify idle access.
+
+6. Remove the two test workload pods, `kubectl -n aod-system delete -k tests/personal_aks_testing`
    and remove the test labels. Retain or discard node bundles and local
    exports according to your incident policy. Do not delete the PVC as part
    of collector cleanup.
@@ -114,7 +174,7 @@ into it from the repository root:
 
 ```sh
 kubectl -n "$NS" exec -i "$POD" -c collector -- \
-  env PYTHONPATH=/opt/aodv2/src python3 - < tests/aks/spacewatcher.py
+  env PYTHONPATH=/opt/aodv2/src python3 - < tests/personal_aks_testing/spacewatcher.py
 ```
 
 This runs the image's real worker in a separate process with its own cleanup
@@ -143,7 +203,7 @@ COL=$(k get pods -l app.kubernetes.io/name=aodv2 \
   -o jsonpath='{.items[0].metadata.name}')
 IMAGE=$(k get pod "${COL:?}" -o jsonpath='{.spec.containers[?(@.name=="collector")].image}')
 PROBE=$(sed -e "s|REPLACE_NODE|${NODE:?}|" -e "s|REPLACE_IMAGE|${IMAGE:?}|" \
-  tests/aks/syslog-probe.yaml | k create -f - -o name)
+  tests/personal_aks_testing/syslog-probe.yaml | k create -f - -o name)
 k wait --for=jsonpath='{.status.phase}'=Succeeded "${PROBE:?}" --timeout=90s
 ```
 

@@ -20,21 +20,24 @@ Before sharing the deployment folder, set the image registry and tag in
 [kustomization.yaml](deployment/kustomization.yaml), confirm the target nodes in
 [daemonset.yaml](deployment/daemonset.yaml), and set retention in
 [config.yaml](deployment/config.yaml). Give the customer the prepared `deployment/`
-folder. The [manager](deployment/README.md#start-and-stop-collection) starts and stops AOD in place
-on all nodes or one named node. Replacement pods inherit the saved state.
+folder. One [setting](deployment/README.md#start-and-stop-collection) starts or stops AOD on all nodes,
+and replacement pods follow it.
 
 ### NFS collection settings
 
-The supplied config starts with the tested NFS settings: a one-second watch
-interval and latency thresholds of 20 ms (50 ms for writes). Its 0.5 MiB
-bundle budget is for testing: increase it before relying on manual incident
-export. The AKS config also enables socket-change detection and lists the
-quick actions explicitly for each trigger. Node mount snapshots require an AOD
+**The current config is for the isolated [NFS demo](../tests/personal_aks_testing/demo/README.md)
+only.** It uses a one-second watch interval and triggers on 20 writes slower
+than 50 ms, or on a single `NFS4ERR_NOENT` or `NFS4ERR_NOTEMPTY` error. Both
+rules collect mounts, journalctl, dmesg and syslogs, and share one `tcpdump`
+recorder.
+Retention is one day with a 128 MiB bundle budget. Review the triggers,
+capture settings and retention before sharing the deployment folder.
+
+Node mount snapshots require an AOD
 build that honors `mounts_path`. The config sets it to `/reference/node-mounts`,
 where the DaemonSet mounts the node's `/proc/1/mounts` read-only. Builds that
-read only `/proc/mounts` capture the pod's mount table. Long recordings are
-off by default. For packet capture, uncomment `tcpdump` under `latency.actions`;
-AOD shares one recorder across the NFS triggers.
+read only `/proc/mounts` capture the pod's mount table. To disable recording,
+remove `tcpdump` from **both** rules. Use at most one recorder for NFS:
 
 | Selection | Node effect |
 |---|---|
@@ -78,4 +81,4 @@ be removed after confirming they are no longer referenced or needed for
 rollback. Uninstall does not erase the node directory; arrange deletion
 through your node-data retention process. Do not delete the workload PVC.
 
-For rollout validation see the [two-node acceptance test](../tests/aks/README.md).
+For rollout validation see the [two-node acceptance test](../tests/personal_aks_testing/README.md).

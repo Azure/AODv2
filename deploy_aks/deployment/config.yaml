@@ -1,47 +1,27 @@
+# Isolated NFS demo only: any single failed operation below counts as an anomaly.
 watch_interval_sec: 1
 aod_output_dir: /var/lib/aod
-# Use the pod path where the DaemonSet mounts the node's /proc/1/mounts read-only.
 mounts_path: /reference/node-mounts
 anomalies:
   nfs:
     latency:
       tool: nfsslower
-      mode: all
-      acceptable_count: 10
-      default_threshold_ms: 20
-      track_commands:
-        - command: NFSPROC4_CLNT_WRITE
-          threshold: 50
-      actions:
+      mode: trackonly
+      acceptable_count: 20  # At least 20 writes slower than 50 ms.
+      default_threshold_ms: 50
+      track_commands: [{ command: NFSPROC4_CLNT_WRITE, threshold: 50 }]
+      actions: &actions
         mounts:
         journalctl:
         dmesg:
         syslogs:
-        # Choose at most ONE recorder for NFS, shared by all three triggers.
-        # tcpdump: ["-s", "96", "-C", "2", "-W", "8"]
-        # Keep trace-cmd disabled on AKS. Pod termination can leave kernel
-        # tracing active or the node's trace buffer size changed.
-        # trace-cmd: ["-e", "nfs4:nfs4_xdr_status", "-b", "128"]
+        tcpdump: ["--immediate-mode", "-U", "-s", "96", "-C", "2", "-W", "8"]
     error:
       tool: nfsiosnoop
-      acceptable_count: 10
-      track_errors:
-        - NFS4ERR_ACCESS
-        - NFS4ERR_IO
-        - NFS4ERR_DELAY
-      actions:
-        mounts:
-        journalctl:
-        dmesg:
-        syslogs:
-    sockconn:
-      tool: ss
-      actions:
-        mounts:
-        journalctl:
-        dmesg:
-        syslogs:
+      acceptable_count: 1
+      track_errors: [NFS4ERR_NOENT, NFS4ERR_NOTEMPTY]
+      actions: *actions
 cleanup:
   cleanup_interval_sec: 60
-  max_log_age_days: 2
-  max_total_log_size_mb: 0.5
+  max_log_age_days: 1
+  max_total_log_size_mb: 128

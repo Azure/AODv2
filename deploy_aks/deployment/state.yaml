@@ -1,6 +1,0 @@
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: aodv2-state
-# Leave data out so reapplying this manifest preserves the live ConfigMap.
-# aod_manager.sh updates it through kubectl. An empty map means idle.

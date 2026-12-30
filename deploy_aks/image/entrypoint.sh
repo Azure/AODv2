@@ -1,6 +1,8 @@
 #!/bin/sh
 set -eu
 umask 077
+# Tell systemd that it is running in a container.
+export container=oci
 
 prepare_cgroup() {
     current=$(cat /proc/1/cgroup)
@@ -49,12 +51,36 @@ check_runtime_requirements() {
 
 check_runtime_requirements
 
+boot_unit=slices.target # Boot systemd with AOD idle.
+case "${AOD_SERVICE:-}" in
+    start) boot_unit=aodv2.service ;;
+    stop)  ;;
+    *)     echo "AOD_SERVICE must be start or stop, not '${AOD_SERVICE:-}'. Defaulting to stop." >&2 ;;
+esac
+
 # The NFS probes use the node kernel, but only AOD needs the aodrb pin.
 # Mount fresh bpffs over the pod's emptyDir, not the node's /sys/fs/bpf.
 mount -t bpf -o nosuid,nodev,noexec bpf /sys/fs/bpf
+
+# Container-only settings for aodv2.service. The pod can write to /run but not /etc.
+install -D -m 644 /dev/stdin /run/systemd/system/aodv2.service.d/container.conf <<'EOF'
+[Unit]
+# Skip VM initialization, then restore only the shutdown dependencies.
+DefaultDependencies=no
+Conflicts=shutdown.target
+Before=shutdown.target
+# Keep the node mount table and output directory available for the shutdown bundle.
+RequiresMountsFor=/var/lib/aod /reference/node-mounts
+
+[Service]
+UMask=0077
+PassEnvironment=AOD_LOG_STDERR PYTHONDONTWRITEBYTECODE
+StandardOutput=file:/run/aodv2-console
+StandardError=inherit
+EOF
 
 # Keep a copy of container stderr for kubectl logs before systemd resets it.
 # Opening both ends of the FIFO keeps cat alive across AOD restarts.
 [ -p /run/aodv2-console ] || mkfifo /run/aodv2-console
 cat <>/run/aodv2-console >&2 &
-exec /usr/lib/systemd/systemd --unit=slices.target
+exec /usr/lib/systemd/systemd --unit="$boot_unit"

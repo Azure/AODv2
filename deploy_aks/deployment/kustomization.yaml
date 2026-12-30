@@ -2,17 +2,11 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 resources:
   - daemonset.yaml
-  - state.yaml
 configMapGenerator:
   - name: aodv2-config
     files:
       - config.yaml
-  - name: aodv2-lifecycle
-    options:
-      immutable: true
-    files:
-      - collector_state.sh
 images:
   - name: aodv2
-    newName: registry.example.invalid/aodv2
+    newName: sreyasaodlabacr-f0fsewfkfeh0gjht.azurecr.io/aodv2
     newTag: latest

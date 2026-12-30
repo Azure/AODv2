@@ -15,12 +15,7 @@ flowchart LR
     YAML["Deployment YAML"] --> Render["kubectl apply -k"]
     Render --> DS["DaemonSet"]
     Render --> CM["Monitoring ConfigMap"]
-    Render --> State["State ConfigMap"]
-    Render --> Lifecycle["Immutable lifecycle ConfigMap"]
-    Lifecycle -->|collector_state.sh| Pod
-    Manager["aod_manager.sh"] -->|patch| State
-    Manager -->|exec service command| Pod
-    State -->|default and overrides| Pod
+    Switch["kubectl set env AOD_SERVICE"] -->|start or stop| DS
     DS -->|one per eligible node| Pod["AOD collector pod"]
     CM -->|config file| Pod
     Pod -->|on a configured trigger| Disk["Bundles on that node"]
@@ -33,26 +28,17 @@ From [kustomization.yaml](kustomization.yaml):
 ```yaml
 resources:
   - daemonset.yaml
-  - state.yaml
 configMapGenerator:
   - name: aodv2-config
     files:
       - config.yaml
-  - name: aodv2-lifecycle
-    options:
-      immutable: true
-    files:
-      - collector_state.sh
 ```
 
-- `resources` includes the DaemonSet and [state ConfigMap](state.yaml).
-  Its stable name allows live, read-only projection of manager updates.
-  `configMapGenerator` packages the monitoring YAML and the
-  [lifecycle script](collector_state.sh) separately. The script runs as
-  root, so restrict its deployment and keep its ConfigMap immutable.
-- Kustomize adds a content hash to each generated ConfigMap name and updates
-  the DaemonSet references. Applying a changed config or script therefore
-  rolls the pods without an image rebuild.
+- `resources` includes the DaemonSet. `configMapGenerator` packages the
+  monitoring YAML.
+- Kustomize adds a content hash to the ConfigMap name and updates the
+  DaemonSet reference. Applying a changed config therefore replaces the pods
+  without an image rebuild.
 - The `images` section replaces the short `aodv2` name with the configured
   registry repository and `:latest`. Deploying does not build an image.
 
@@ -74,10 +60,10 @@ are policy choices, not AOD requirements.
 | `containers[].name: collector` | Required | The exporter targets this container with `kubectl exec -c collector`. |
 | `image: aodv2` | Required | This is the name Kustomize matches. Set the pullable repository and tag in [kustomization.yaml](kustomization.yaml). |
 | `imagePullPolicy: Always` | Tunable | Resolves the image on each start. This is already the default for `:latest` on creation; keeping it explicit also applies it to versioned tags. A registry push alone does not restart pods. |
+| `updateStrategy.rollingUpdate.maxUnavailable: 100%` | Needed to switch together | Replaces all collectors at once so AOD starts and stops on every node together. The default of 1 would switch one node at a time. Image and config updates also pause monitoring on all nodes at once. |
 | `terminationGracePeriodSeconds: 120` | Tunable | Allows 30 seconds beyond the packaged unit's 90-second stop timeout for container shutdown. |
 
-The omitted `updateStrategy` defaults to `RollingUpdate` with `maxUnavailable: 1`
-and `maxSurge: 0`: replace one collector at a time without starting an extra one.
+`maxSurge` keeps its default of 0, so a node never runs two collectors at once.
 
 ### 3. Give the collector the node access it needs
 
@@ -89,18 +75,15 @@ and `maxSurge: 0`: replace one collector at a time without starting an extra one
 | `securityContext.privileged: true` | Keep for the tested setup | The [entrypoint](../image/entrypoint.sh) mounts bpffs before the NFS tools attach to the kernel. Only the privileged profile passed the [one-node check](#one-node-aks-check). It grants much broader access to the node, so restrict who can deploy or exec into the pod. |
 | `securityContext.runAsUser: 0` | Required | AOD must run as root (UID 0). |
 | `securityContext.readOnlyRootFilesystem: true` | Safeguard | Protects the image filesystem while allowing writes to the designated [volume mounts](#volume-mounts). |
-| `env` → `AOD_CONFIG=/etc/aodv2/config.yaml` | Required | Selects the mounted ConfigMap file instead of the controller's image-relative fallback. |
+| `env` → `AOD_CONFIG=/etc/aodv2/config.yaml` | Required | The [entrypoint](../image/entrypoint.sh) checks this path before starting. `aodv2.service` uses the same path. |
 | `env` → `AOD_LOG_STDERR=1` | Feature: `kubectl logs` | Enables a second destination for AOD messages without replacing node syslog. |
-| `env` → `NODE_NAME` | Downward API | `spec.nodeName` selects the node override in the [state ConfigMap](state.yaml). |
-| `lifecycle.postStart` | Startup | Runs `collector_state.sh startup` alongside the entrypoint. Waits up to 30 seconds for systemd before applying the mounted state. A failed hook triggers a container restart. |
-| `readinessProbe` | Rollout check | Requires a running systemd manager and an active service for `running` or an inactive service for `idle`. It does not change the service state. |
+| `env` → `AOD_SERVICE=stop` | Required | `start` or `stop`. The [entrypoint](../image/entrypoint.sh) starts AOD or leaves it off. See [how AOD starts and stops](#how-aod-starts-and-stops). |
+| `readinessProbe` | Health check | With `start`, the pod is Ready only while AOD is running. With `stop`, it is always Ready. It does not change the service. |
 
-Readiness runs in both states, with no initial delay. The probe runs every
-10 seconds and may run more often while unready. Five seconds is the timeout
-for **one check**, not the interval. Three consecutive failures mark a Ready
-pod unready. One success restores readiness. Without a probe, Kubernetes
-would not check AOD after startup:
-systemd can keep the container running even when AOD has stopped.
+The probe uses the Kubernetes defaults: it runs every 10 seconds, and three
+failures in a row mark a Ready pod NotReady. Only the timeout for one check is
+raised, from one second to five. Without a probe, a crashed AOD would go
+unnoticed, because systemd keeps the container running.
 
 `hostPID` and `hostIPC` default to `false`. Neither namespace needs to be
 shared. Enabling `hostPID` would also break the [entrypoint's](../image/entrypoint.sh)
@@ -110,42 +93,32 @@ For future automatic uploads, verify DNS resolution for the storage endpoint
 and configure Azure authentication separately. Blob upload alone does not
 require cluster DNS or the default Kubernetes API token.
 
-#### How collectors apply saved state
+#### How AOD starts and stops
 
-The [manager](aod_manager.sh) reads the DaemonSet and state ConfigMap and lists
-pods. Start and stop also require patching `aodv2-state` and executing commands
-in privileged collectors. Restrict these permissions to trusted operators.
+On a VM, `systemctl enable` and `disable` decide whether AOD starts at boot.
+A pod cannot keep that choice: its `/etc` is read-only and each new pod starts
+fresh from the image. `AOD_SERVICE` in the DaemonSet takes its place, so
+replaced pods and new nodes follow it automatically.
 
-The manager saves the request first. A global command replaces all entries
-with `default`; a per-node command updates just the named override. The
-[manifest](state.yaml) omits `data` so reapplying it preserves live settings.
-For startup and readiness, the [collector script](collector_state.sh) reads
-the node file, then `default`, then falls back to idle. `default` is reserved
-and overrides do not expire.
+| Event | `AOD_SERVICE=start` | `AOD_SERVICE=stop` |
+|---|---|---|
+| Pod or node starts | AOD starts | AOD stays off |
+| Value changes to the other one | AOD is off in the old pod and starts in the new one | AOD saves a final bundle in the old pod and is off in the new one |
+| AOD crashes | systemd restarts it after five seconds; no final bundle | – |
+| AOD keeps crashing | systemd gives up after three restarts in a minute; the pod becomes NotReady | – |
+| Container is killed or runs out of memory | Kubernetes restarts it and AOD starts; no final bundle | Kubernetes restarts it with AOD off |
+| `systemctl start` or `stop` through `kubectl exec` | Lasts until the pod is replaced; a stopped AOD makes the pod NotReady | Lasts until the pod is replaced |
 
-On each container start, the [postStart hook](https://kubernetes.io/docs/concepts/containers/container-lifecycle-hooks/)
-waits for systemd, then applies the mounted state. The hook is part of
-container startup, not a callback after readiness. The
-[readiness worker](https://github.com/kubernetes/kubernetes/blob/v1.34.0/pkg/kubelet/prober/worker.go#L283-L294)
-skips checks until the container is [started](https://github.com/kubernetes/kubernetes/blob/v1.34.0/staging/src/k8s.io/api/core/v1/types.go#L3345-L3354).
-For startup failures, inspect
-`kubectl --context "$CTX" -n "$NS" describe pod "$POD"` for `FailedPostStartHook`
-events. Hook output is not part of `kubectl logs`.
-
-For existing collectors, the manager sends `apply running` or `apply idle`
-in parallel. It verifies the service against that request without waiting
-for [mounted files to update](https://kubernetes.io/docs/concepts/configuration/configmap/#mounted-configmaps-are-updated-automatically).
-Readiness can temporarily disagree until kubelet refreshes the files. Neither
-readiness nor a direct ConfigMap edit changes the running service. Serialize
-manager commands: the final ConfigMap check can report a conflicting update
-but cannot undo an action already sent to a collector.
+Bundles are on the node's disk, so they survive all of these. They are lost
+if the node is deleted or reimaged. Changing the DaemonSet or running commands
+in a privileged collector is powerful: restrict both to trusted operators.
 
 #### How AOD messages reach `kubectl logs`
 
 [Controller.main](../../src/Controller.py) reads `AOD_LOG_STDERR` at startup.
 When set to `1`, [setup_logging](../../src/utils/syslogger.py) adds a Python
 handler that writes to standard error (INFO and above by default). In the
-systemd image, the [drop-in](../image/container.conf) directs service output
+systemd image, the [launcher's drop-in](../image/entrypoint.sh) directs service output
 to a private FIFO. The launcher starts a reader that forwards it to the
 container's original stderr because systemd resets its inherited streams at boot.
 The operator's `kubectl logs` command reads
@@ -195,7 +168,7 @@ enforcing the other policies may still reject the pod.
 | Idle (26 s) | 4.4m / 4.9m | 69 / 69 MiB |
 | 200 writes with fsync and 200 missing lookups over 20 s | 62m / 72m | 77 / 85 MiB |
 
-The [test profile](../../tests/aks/config.yaml) produced 41 quick bundles
+The [test profile](../../tests/personal_aks_testing/config.yaml) produced 41 quick bundles
 during the load window. Peak cgroup memory was 89.3 MiB with no OOM kills
 or restarts. Measurements include the in-container sampler. This short run
 did not cover packet capture, trace recording or uploads; it does not
@@ -250,15 +223,13 @@ node's root directory. The labels show where each path comes from.
 
 ```text
 /  (collector container)
+|-- entrypoint.sh                      image: runs when the container starts
 |-- opt/aodv2/                         image: read-only collector software
-|   |-- entrypoint.sh                  runs when the container starts
-|   |-- lifecycle/collector_state.sh   immutable ConfigMap: startup, readiness and commands
 |   `-- src/
 |       |-- aod_entry.py               starts AOD
 |       `-- bin/                       nfsslower, nfsiosnoop, libringbuf_shim.so
 |-- etc/
 |   |-- aodv2/config.yaml              ConfigMap: rules AOD reads at startup
-|   |-- aodv2-state/                   ConfigMap: default and node overrides
 |   `-- machine-id                     node: identity used to read its journal
 |-- sys/
 |   |-- fs/bpf/                        pod: initially empty; see startup below
@@ -293,8 +264,6 @@ memory and extracts to that directory when stopped for a snapshot.
 | Name | Source | Path in collector | Access | Necessary? |
 |---|---|---|---|---|
 | `config` | Generated ConfigMap `aodv2-config` (name gets a content hash) | `/etc/aodv2` | Read-only | **Required.** Its `config.yaml` key supplies the file named by `AOD_CONFIG`. |
-| `state` | ConfigMap `aodv2-state` | `/etc/aodv2-state` | Read-only | **Required.** Mount the whole directory, not a `subPath`, so kubelet can project changes. |
-| `lifecycle` | Generated ConfigMap `aodv2-lifecycle` | `/opt/aodv2/lifecycle` | Read-only | **Required.** The hook, readiness probe and manager invoke the same script via `/bin/sh`. |
 | `output` | Node `/var/lib/aod` (`DirectoryOrCreate`) | `/var/lib/aod` | Read-write | **Required.** Kubernetes creates this directory if absent. Recordings and bundles survive pod replacement on the same node, not necessarily node removal. The exporter expects `batches` here. |
 | `tmp` | Pod `emptyDir` | `/tmp` | Read-write | **Optional scratch space.** No default NFS action writes here. Check enabled tools before removing it. |
 | `runtime` | Memory-backed `emptyDir` | `/run` | Read-write | **Required for systemd.** Keeps the manager socket and service log pipe private to the pod. `/run/log` remains a separate read-only mount. |
@@ -364,16 +333,13 @@ sequenceDiagram
 
     Note over U,A: 1. Prepare a new pod
     U->>A: Mount empty pins volume at /sys/fs/bpf<br/>and separate scratch volume at /tmp
-    U->>A: Start /opt/aodv2/entrypoint.sh
-    U->>A: Run postStart concurrently; wait for systemd
+    U->>A: Start /entrypoint.sh
     A->>K: Mount private BPF filesystem at /sys/fs/bpf
-    A->>A: Boot container systemd with slices.target (AOD stopped)
-    A->>A: Hook reads the mounted node override or default
-    A->>A: If idle, stop AOD and verify inactive
+    A->>A: Boot container systemd (AOD stays off if AOD_SERVICE is stop)
     Note over K,A: The directory is ready. No aodrb pin yet.
 
-    Note over K,A: 2. Only when the effective state is running
-    A->>A: Hook runs systemctl start aodv2.service
+    Note over K,A: 2. Only when AOD_SERVICE is start
+    A->>A: systemd starts aodv2.service
     A->>A: Run aod_entry.py and check dependencies<br/>Read /etc/aodv2/config.yaml
     A->>A: Start nfsslower, nfsiosnoop and event reader
     A->>K: Loaders read type information via /sys/kernel/btf
