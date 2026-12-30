@@ -1,0 +1,42 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  generateName: aod-syslog-probe-
+spec:
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  affinity:
+    nodeAffinity:
+      requiredDuringSchedulingIgnoredDuringExecution:
+        nodeSelectorTerms:
+          - matchFields:
+              - {key: metadata.name, operator: In, values: ["REPLACE_NODE"]}
+  securityContext:
+    seccompProfile: {type: RuntimeDefault}
+    runAsNonRoot: true
+    runAsUser: 1000
+    runAsGroup: 1000
+  containers:
+    - name: probe
+      image: REPLACE_IMAGE
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+      env:
+        - {name: PYTHONPATH, value: /opt/aodv2/src}
+        - name: PROBE_UID
+          valueFrom: {fieldRef: {fieldPath: metadata.uid}}
+      command: ["python3", "-c"]
+      args:
+        - |
+          import logging
+          import os
+          from utils.syslogger import setup_logging
+
+          setup_logging(stderr=True)
+          logging.getLogger("probe").warning("AOD-SYSLOG-PROBE %s", os.environ["PROBE_UID"])
+      volumeMounts:
+        - {name: syslog, mountPath: /dev/log, readOnly: true}
+  volumes:
+    - {name: syslog, hostPath: {path: /dev/log, type: Socket}}

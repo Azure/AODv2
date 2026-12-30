@@ -1,0 +1,3 @@
+[submodule "monitoring_tools"]
+	path = monitoring_tools
+	url = https://github.com/sprasad-microsoft/monitoring_tools.git

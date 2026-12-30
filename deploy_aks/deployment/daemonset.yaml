@@ -1,0 +1,68 @@
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: aodv2
+spec:
+  selector:
+    matchLabels: {app.kubernetes.io/name: aodv2}
+  minReadySeconds: 10
+  updateStrategy:
+    rollingUpdate: {maxUnavailable: 100%}  # Switch AOD_SERVICE on all nodes together.
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: aodv2}
+    spec:
+      nodeSelector:
+        kubernetes.io/os: linux
+        kubernetes.io/arch: amd64
+      hostNetwork: true
+      dnsPolicy: ClusterFirstWithHostNet  # Keep cluster DNS with host networking.
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 120
+      containers:
+        - name: collector
+          image: aodv2
+          imagePullPolicy: Always
+          securityContext:
+            privileged: true
+            runAsUser: 0
+            readOnlyRootFilesystem: true
+          env:
+            - {name: AOD_SERVICE, value: stop}
+            - {name: AOD_CONFIG, value: /etc/aodv2/config.yaml}
+            - {name: AOD_LOG_STDERR, value: "1"}
+          resources:
+            requests: {cpu: 100m, memory: 128Mi}
+            limits: {cpu: 250m, memory: 512Mi}
+          # start: Ready only while AOD is running. stop: always Ready.
+          readinessProbe:
+            timeoutSeconds: 5
+            exec:
+              command: [/bin/sh, -c, '[ "$AOD_SERVICE" = stop ] || systemctl is-active --quiet aodv2']
+          volumeMounts:
+            - {name: config, mountPath: /etc/aodv2, readOnly: true}
+            - {name: output, mountPath: /var/lib/aod}
+            - {name: tmp, mountPath: /tmp}
+            - {name: pins, mountPath: /sys/fs/bpf}
+            - {name: btf, mountPath: /sys/kernel/btf, readOnly: true}
+            # trace-cmd start/stop/extract/reset controls the shared node tracer.
+            - {name: tracing, mountPath: /sys/kernel/tracing}
+            - {name: syslog, mountPath: /dev/log, readOnly: true}
+            - {name: logs, mountPath: /var/log, readOnly: true}
+            - {name: runtime, mountPath: /run}
+            - {name: run-logs, mountPath: /run/log, readOnly: true}
+            - {name: machine-id, mountPath: /etc/machine-id, readOnly: true}
+            - {name: node-mounts, mountPath: /reference/node-mounts, readOnly: true}
+      volumes:
+        - {name: config, configMap: {name: aodv2-config}}
+        - {name: output, hostPath: {path: /var/lib/aod, type: DirectoryOrCreate}}
+        - {name: tmp, emptyDir: {}}
+        - {name: pins, emptyDir: {}}
+        - {name: btf, hostPath: {path: /sys/kernel/btf, type: Directory}}
+        - {name: tracing, hostPath: {path: /sys/kernel/tracing, type: Directory}}
+        - {name: syslog, hostPath: {path: /dev/log, type: Socket}}
+        - {name: logs, hostPath: {path: /var/log, type: Directory}}
+        - {name: runtime, emptyDir: {medium: Memory, sizeLimit: 16Mi}}
+        - {name: run-logs, hostPath: {path: /run/log, type: Directory}}
+        - {name: machine-id, hostPath: {path: /etc/machine-id, type: File}}
+        - {name: node-mounts, hostPath: {path: /proc/1/mounts, type: File}}
